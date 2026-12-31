@@ -21,9 +21,9 @@ export PUBLIC_BASE_URL=http://localhost:3000
 ```bash
 cd src/web
 npm ci
-VITE_API_BASE_URL=http://localhost:3000 VITE_WS_URL=ws://localhost:3000/ws npm run dev
+npm run dev
 ```
-Open the printed local URL (usually `http://localhost:5173`).
+Open the printed local URL (usually `http://localhost:5173`). Vite proxies API/WS routes to `http://localhost:3000` (see `src/web/vite.config.ts`), so no `VITE_API_BASE_URL`/`VITE_WS_URL` override is needed for this split-dev setup.
 
 ### 3. Use it
 1. Sign up user A.
