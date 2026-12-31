@@ -1,14 +1,25 @@
 package com.facetext.android.data.api
 
 import com.facetext.android.data.model.AuthResponse
-import com.facetext.android.data.model.ConversationDTO
-import com.facetext.android.data.model.CursorPage
+import com.facetext.android.data.model.ConversationListResponse
+import com.facetext.android.data.model.ConversationResponse
+import com.facetext.android.data.model.CreateDmRequest
+import com.facetext.android.data.model.CreateGroupRequest
+import com.facetext.android.data.model.CreateNoteRequest
 import com.facetext.android.data.model.LoginRequest
 import com.facetext.android.data.model.MeResponse
+import com.facetext.android.data.model.MembersResponse
+import com.facetext.android.data.model.NoteResponse
 import com.facetext.android.data.model.SignupRequest
+import com.facetext.android.data.model.UserResponse
+import com.facetext.android.data.model.UsersResponse
+import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.Path
+import retrofit2.http.Query
 
 interface FaceTextApi {
     @POST("auth/login")
@@ -21,5 +32,32 @@ interface FaceTextApi {
     suspend fun me(): MeResponse
 
     @GET("conversations")
-    suspend fun conversations(): CursorPage<ConversationDTO>
+    suspend fun conversations(): ConversationListResponse
+
+    @GET("conversations/{id}/members")
+    suspend fun conversationMembers(@Path("id") conversationId: String): MembersResponse
+
+    @GET("users/{id}")
+    suspend fun user(@Path("id") userId: String): UserResponse
+
+    @GET("users/search")
+    suspend fun searchUsers(@Query("username") username: String): UsersResponse
+
+    @POST("conversations")
+    suspend fun createDm(@Body body: CreateDmRequest): ConversationResponse
+
+    @POST("conversations")
+    suspend fun createGroup(@Body body: CreateGroupRequest): ConversationResponse
+
+    @POST("notes")
+    suspend fun createNote(@Body body: CreateNoteRequest): NoteResponse
+
+    @GET("notes/me")
+    suspend fun myNote(): NoteResponse
+
+    @GET("notes/user/{id}")
+    suspend fun userNote(@Path("id") userId: String): NoteResponse
+
+    @DELETE("notes/{id}")
+    suspend fun deleteNote(@Path("id") noteId: String): Response<Unit>
 }

@@ -170,3 +170,23 @@ data class CursorPage<T>(
     val items: List<T>,
     val nextCursor: String? = null,
 )
+
+// --- response wrappers (server shapes) ---
+
+@Serializable
+data class ConversationListResponse(val items: List<ConversationDTO>)
+
+@Serializable
+data class ConversationResponse(val conversation: ConversationDTO)
+
+@Serializable
+data class MembersResponse(val items: List<MemberDTO>)
+
+@Serializable
+data class UserResponse(val user: UserDTO)
+
+@Serializable
+data class UsersResponse(val items: List<UserDTO>)
+
+@Serializable
+data class NoteResponse(val note: NoteDTO? = null)
