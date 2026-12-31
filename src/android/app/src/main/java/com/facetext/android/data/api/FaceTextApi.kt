@@ -16,7 +16,10 @@ import com.facetext.android.data.model.MeResponse
 import com.facetext.android.data.model.MembersResponse
 import com.facetext.android.data.model.MessageDTO
 import com.facetext.android.data.model.NoteResponse
+import com.facetext.android.data.model.ReactionResponse
+import com.facetext.android.data.model.ReactionsResponse
 import com.facetext.android.data.model.SendMessageRequest
+import com.facetext.android.data.model.SetReactionRequest
 import com.facetext.android.data.model.SignupRequest
 import com.facetext.android.data.model.UserResponse
 import com.facetext.android.data.model.UsersResponse
@@ -89,6 +92,18 @@ interface FaceTextApi {
 
     @POST("media/{id}/complete")
     suspend fun completeMedia(@Path("id") mediaId: String): CompleteMediaResponse
+
+    @GET("conversations/{id}/reactions")
+    suspend fun conversationReactions(@Path("id") conversationId: String): ReactionsResponse
+
+    @POST("messages/{id}/reactions")
+    suspend fun setReaction(
+        @Path("id") messageId: String,
+        @Body body: SetReactionRequest,
+    ): ReactionResponse
+
+    @DELETE("messages/{id}/reactions")
+    suspend fun clearReaction(@Path("id") messageId: String): Response<Unit>
 
     @GET("rtc/config")
     suspend fun rtcConfig(): com.facetext.android.data.model.RtcConfig

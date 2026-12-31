@@ -6,6 +6,8 @@ enum class ThreadThemeId(val label: String) {
     MINT("Mint"),
     OCEAN("Ocean"),
     SUNSET("Sunset"),
+    LAVENDER("Lavender"),
+    ROSE("Rose"),
     GRAPHITE("Graphite"),
 }
 

@@ -166,6 +166,16 @@ data class SetReactionRequest(
 )
 
 @Serializable
+data class ReactionResponse(
+    val reaction: ReactionDTO,
+)
+
+@Serializable
+data class ReactionsResponse(
+    val items: List<ReactionDTO>,
+)
+
+@Serializable
 data class MarkReadRequest(
     val lastReadAt: String? = null,
 )

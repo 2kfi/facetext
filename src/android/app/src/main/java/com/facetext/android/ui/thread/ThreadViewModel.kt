@@ -11,7 +11,9 @@ import com.facetext.android.data.model.ConversationKind
 import com.facetext.android.data.model.CreateMediaIntentRequest
 import com.facetext.android.data.model.MarkReadRequest
 import com.facetext.android.data.model.MessageDTO
+import com.facetext.android.data.model.ReactionDTO
 import com.facetext.android.data.model.SendMessageRequest
+import com.facetext.android.data.model.SetReactionRequest
 import com.facetext.android.data.thread.ThreadThemeId
 import com.facetext.android.data.thread.ThreadThemeStore
 import com.facetext.android.data.auth.TokenStore
@@ -78,6 +80,7 @@ data class ThreadUiState(
     val theme: ThreadThemeId = ThreadThemeId.MINT,
     val myUserId: String = "",
     val media: Map<String, MediaEntry> = emptyMap(),
+    val reactionsByMessage: Map<String, List<ReactionDTO>> = emptyMap(),
     val live: LiveCallUiState = LiveCallUiState(),
 )
 
@@ -129,6 +132,7 @@ class ThreadViewModel(
                         error = null,
                     )
                 }
+                refreshReactions()
             } catch (_: Exception) {
                 _state.update { it.copy(loading = false, error = "Could not load messages.") }
             }
@@ -283,6 +287,81 @@ class ThreadViewModel(
                 _state.update {
                     it.copy(media = it.media + (mediaId to MediaEntry(error = "Could not load media.")))
                 }
+            }
+        }
+    }
+
+    fun refreshReactions() {
+        viewModelScope.launch { fetchReactions() }
+    }
+
+    private suspend fun fetchReactions() {
+        try {
+            val res = api.conversationReactions(meta.conversationId)
+            _state.update { it.copy(reactionsByMessage = groupReactions(res.items)) }
+        } catch (_: Exception) {
+            // Non-fatal: keep existing reactions; thread remains usable.
+        }
+    }
+
+    fun toggleHeart(messageId: String) {
+        setReaction(messageId, "❤")
+    }
+
+    fun setReaction(messageId: String, emoji: String) {
+        val mine = myReaction(messageId)
+        if (mine?.emoji == emoji) {
+            clearReactionOptimistic(messageId)
+        } else {
+            setReactionOptimistic(messageId, emoji)
+        }
+    }
+
+    fun myReaction(messageId: String): ReactionDTO? =
+        _state.value.reactionsByMessage[messageId].orEmpty().firstOrNull { it.userId == myUserId }
+
+    private fun setReactionOptimistic(messageId: String, emoji: String) {
+        val before = _state.value.reactionsByMessage
+        val mine = myReaction(messageId)
+        val optimistic = ReactionDTO(
+            messageId = messageId,
+            userId = myUserId,
+            emoji = emoji,
+            createdAt = mine?.createdAt ?: Instant.now().toString(),
+        )
+        val next = before.toMutableMap()
+        val list = next[messageId].orEmpty().filterNot { it.userId == myUserId } + optimistic
+        next[messageId] = list
+        _state.update { it.copy(reactionsByMessage = next) }
+        viewModelScope.launch {
+            try {
+                val res = api.setReaction(messageId, SetReactionRequest(emoji = emoji))
+                _state.update { s ->
+                    val m = s.reactionsByMessage.toMutableMap()
+                    val cur = m[messageId].orEmpty().filterNot { it.userId == myUserId } + res.reaction
+                    m[messageId] = cur
+                    s.copy(reactionsByMessage = m)
+                }
+            } catch (_: Exception) {
+                _state.update { it.copy(reactionsByMessage = before) }
+                fetchReactions()
+            }
+        }
+    }
+
+    private fun clearReactionOptimistic(messageId: String) {
+        val before = _state.value.reactionsByMessage
+        val next = before.toMutableMap()
+        val list = before[messageId].orEmpty().filterNot { it.userId == myUserId }
+        if (list.isEmpty()) next.remove(messageId) else next[messageId] = list
+        _state.update { it.copy(reactionsByMessage = next) }
+        viewModelScope.launch {
+            try {
+                api.clearReaction(messageId)
+                fetchReactions()
+            } catch (_: Exception) {
+                _state.update { it.copy(reactionsByMessage = before) }
+                fetchReactions()
             }
         }
     }
@@ -622,3 +701,6 @@ private fun dedupeById(items: List<MessageDTO>): List<MessageDTO> {
 
 private fun parseInstantOrEpoch(iso: String): Instant =
     runCatching { Instant.parse(iso) }.getOrElse { Instant.EPOCH }
+
+private fun groupReactions(items: List<ReactionDTO>): Map<String, List<ReactionDTO>> =
+    items.groupBy { it.messageId }

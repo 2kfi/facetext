@@ -12,10 +12,16 @@ import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -58,9 +65,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,7 +78,9 @@ import com.facetext.android.data.api.MediaClient
 import com.facetext.android.data.api.PickedMedia
 import com.facetext.android.data.model.ConversationKind
 import com.facetext.android.data.model.MessageDTO
+import com.facetext.android.data.model.ReactionDTO
 import com.facetext.android.data.thread.ThreadThemeId
+import kotlinx.coroutines.delay
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -88,6 +99,7 @@ fun ThreadScreen(
     val listState = rememberLazyListState()
     var lastCount by remember { mutableIntStateOf(-1) }
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
 
     fun pickAndSend(uri: Uri?) {
         if (uri == null) return
@@ -195,13 +207,27 @@ fun ThreadScreen(
                             val isMine = message.senderId == state.myUserId
                             val replyTo = message.replyToMessageId?.let { id -> state.messages.firstOrNull { it.id == id } }
                             val media = message.mediaId?.let { state.media[it] }
+                            val reactions = state.reactionsByMessage[message.id].orEmpty()
                             MessageBubble(
                                 message = message,
                                 isMine = isMine,
                                 replyPreview = replyPreview(replyTo, state.myUserId),
                                 media = media,
+                                reactions = reactions,
+                                myUserId = state.myUserId,
                                 palette = palette,
                                 onReply = { viewModel.setReplyTo(message) },
+                                onToggleHeart = { viewModel.toggleHeart(message.id) },
+                                onSetReaction = { emoji -> viewModel.setReaction(message.id, emoji) },
+                                onCopy = {
+                                    val text = message.body?.takeIf { it.isNotBlank() }
+                                    if (text != null) {
+                                        clipboard.setText(AnnotatedString(text))
+                                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "Nothing to copy", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                                 onEnsureMedia = { message.mediaId?.let(viewModel::ensureMedia) },
                                 onDownloadMedia = { mediaId ->
                                     val cached = viewModel.cachedMedia(mediaId)
@@ -311,7 +337,9 @@ private fun ThreadHeader(
         }
         Spacer(Modifier.height(6.dp))
         Row(
-            modifier = Modifier.padding(start = 8.dp, bottom = 2.dp),
+            modifier = Modifier
+                .padding(start = 8.dp, bottom = 2.dp)
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -375,8 +403,13 @@ private fun MessageBubble(
     isMine: Boolean,
     replyPreview: String?,
     media: MediaEntry?,
+    reactions: List<ReactionDTO>,
+    myUserId: String,
     palette: ThreadPalette,
     onReply: () -> Unit,
+    onToggleHeart: () -> Unit,
+    onSetReaction: (String) -> Unit,
+    onCopy: () -> Unit,
     onEnsureMedia: () -> Unit,
     onDownloadMedia: (String) -> Unit,
 ) {
@@ -388,55 +421,117 @@ private fun MessageBubble(
         bottomStart = if (isMine) 18.dp else 4.dp,
         bottomEnd = if (isMine) 4.dp else 18.dp,
     )
+    var showActions by remember(message.id) { mutableStateOf(false) }
+    var showBurst by remember(message.id) { mutableStateOf(false) }
+
+    LaunchedEffect(showBurst, message.id) {
+        if (showBurst) {
+            delay(700)
+            showBurst = false
+        }
+    }
+
+    if (showActions) {
+        MessageActionsDialog(
+            message = message,
+            reactions = reactions,
+            myUserId = myUserId,
+            onDismiss = { showActions = false },
+            onReply = {
+                showActions = false
+                onReply()
+            },
+            onCopy = {
+                showActions = false
+                onCopy()
+            },
+            onDownload = {
+                showActions = false
+                message.mediaId?.let { onDownloadMedia(it) }
+            },
+            onReact = { emoji ->
+                showActions = false
+                onSetReaction(emoji)
+            },
+        )
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
     ) {
-        Surface(
-            color = bubbleColor,
-            shape = shape,
-            modifier = Modifier
-                .widthIn(max = 300.dp)
-                .combinedClickable(
-                    onClick = onReply,
-                    onLongClick = onReply,
-                )
-                .semantics { contentDescription = if (isMine) "Your message. Tap to reply." else "Message. Tap to reply." },
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (!replyPreview.isNullOrBlank()) {
-                    Text(
-                        replyPreview,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = textColor.copy(alpha = 0.8f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(bottom = 6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(textColor.copy(alpha = 0.10f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+        Box(contentAlignment = Alignment.Center) {
+            Surface(
+                color = bubbleColor,
+                shape = shape,
+                modifier = Modifier
+                    .widthIn(max = 300.dp)
+                    .combinedClickable(
+                        onClick = onReply,
+                        onDoubleClick = {
+                            onToggleHeart()
+                            showBurst = true
+                        },
+                        onLongClick = { showActions = true },
                     )
-                }
-                val body = message.body?.takeIf { it.isNotBlank() }
-                if (body != null) {
-                    Text(text = body, style = MaterialTheme.typography.bodyMedium, color = textColor)
-                }
-                if (message.mediaId != null) {
-                    if (body != null) Spacer(Modifier.height(8.dp))
-                    MediaAttachment(
-                        mediaId = message.mediaId,
-                        entry = media,
-                        textColor = textColor,
-                        onEnsure = onEnsureMedia,
-                        onDownload = { onDownloadMedia(message.mediaId) },
-                    )
-                } else if (body == null) {
-                    Text(text = "", style = MaterialTheme.typography.bodyMedium, color = textColor)
+                    .semantics {
+                        contentDescription = if (isMine) "Your message. Double-tap to react. Long-press for options."
+                        else "Message. Double-tap to react. Long-press for options."
+                    },
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    if (!replyPreview.isNullOrBlank()) {
+                        Text(
+                            replyPreview,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = textColor.copy(alpha = 0.8f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(textColor.copy(alpha = 0.10f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    val body = message.body?.takeIf { it.isNotBlank() }
+                    if (body != null) {
+                        Text(text = body, style = MaterialTheme.typography.bodyMedium, color = textColor)
+                    }
+                    if (message.mediaId != null) {
+                        if (body != null) Spacer(Modifier.height(8.dp))
+                        MediaAttachment(
+                            mediaId = message.mediaId,
+                            entry = media,
+                            textColor = textColor,
+                            onEnsure = onEnsureMedia,
+                            onDownload = { onDownloadMedia(message.mediaId) },
+                        )
+                    } else if (body == null) {
+                        Text(text = "", style = MaterialTheme.typography.bodyMedium, color = textColor)
+                    }
                 }
             }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showBurst,
+                enter = scaleIn(initialScale = 0.4f) + fadeIn(),
+                exit = scaleOut(targetScale = 1.2f) + fadeOut(),
+            ) {
+                Text("❤", style = MaterialTheme.typography.headlineLarge)
+            }
         }
+
+        if (reactions.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            ReactionChips(
+                reactions = reactions,
+                myUserId = myUserId,
+                alignEnd = isMine,
+                onClick = { showActions = true },
+            )
+        }
+
         Spacer(Modifier.height(2.dp))
         Text(
             formatMessageTime(message.createdAt),
@@ -445,6 +540,104 @@ private fun MessageBubble(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
     }
+}
+
+@Composable
+private fun ReactionChips(
+    reactions: List<ReactionDTO>,
+    myUserId: String,
+    alignEnd: Boolean,
+    onClick: () -> Unit,
+) {
+    val grouped = reactions.groupBy { it.emoji }.entries.toList()
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .combinedClickableNoRipple(onClick = onClick),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, if (alignEnd) Alignment.End else Alignment.Start),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        grouped.forEach { (emoji, items) ->
+            val mine = items.any { it.userId == myUserId }
+            Surface(
+                color = if (mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text(
+                    text = if (items.size > 1) "$emoji ${items.size}" else emoji,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (mine) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.combinedClickableNoRipple(onClick: () -> Unit): Modifier =
+    this.combinedClickable(onClick = onClick, onLongClick = onClick)
+
+@Composable
+private fun MessageActionsDialog(
+    message: MessageDTO,
+    reactions: List<ReactionDTO>,
+    myUserId: String,
+    onDismiss: () -> Unit,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onDownload: () -> Unit,
+    onReact: (String) -> Unit,
+) {
+    val quick = listOf("❤", "😂", "😮", "😢", "😡", "👍")
+    val myEmoji = reactions.firstOrNull { it.userId == myUserId }?.emoji
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+        title = { Text("Message") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "React",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    quick.forEach { emoji ->
+                        val selected = myEmoji == emoji
+                        TextButton(onClick = { onReact(emoji) }) {
+                            Text(
+                                text = if (selected) "$emoji ✓" else emoji,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider()
+                TextButton(onClick = onReply, modifier = Modifier.fillMaxWidth()) {
+                    Text("Reply")
+                }
+                TextButton(
+                    onClick = onCopy,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !message.body.isNullOrBlank(),
+                ) {
+                    Text("Copy")
+                }
+                if (message.mediaId != null) {
+                    TextButton(onClick = onDownload, modifier = Modifier.fillMaxWidth()) {
+                        Text("Download")
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable
@@ -909,15 +1102,29 @@ private fun threadPalette(theme: ThreadThemeId): ThreadPalette {
             backdrop = scheme.surface,
             ownBubble = Color(0xFF1E6FA3),
             ownText = Color(0xFFFFFFFF),
-            otherBubble = scheme.secondaryContainer,
-            otherText = scheme.onSecondaryContainer,
+            otherBubble = Color(0xFFD7ECF8),
+            otherText = Color(0xFF0F2A3A),
         )
         ThreadThemeId.SUNSET -> ThreadPalette(
             backdrop = scheme.surface,
             ownBubble = Color(0xFFC45A2A),
             ownText = Color(0xFFFFFFFF),
-            otherBubble = scheme.tertiaryContainer,
-            otherText = scheme.onTertiaryContainer,
+            otherBubble = Color(0xFFFBE3D8),
+            otherText = Color(0xFF3A1C10),
+        )
+        ThreadThemeId.LAVENDER -> ThreadPalette(
+            backdrop = scheme.surface,
+            ownBubble = Color(0xFF7A5CC6),
+            ownText = Color(0xFFFFFFFF),
+            otherBubble = Color(0xFFEAE3F8),
+            otherText = Color(0xFF2A1F45),
+        )
+        ThreadThemeId.ROSE -> ThreadPalette(
+            backdrop = scheme.surface,
+            ownBubble = Color(0xFFD45C8C),
+            ownText = Color(0xFFFFFFFF),
+            otherBubble = Color(0xFFF8E3EB),
+            otherText = Color(0xFF3D1828),
         )
         ThreadThemeId.GRAPHITE -> ThreadPalette(
             backdrop = scheme.surface,
