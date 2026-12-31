@@ -168,12 +168,17 @@ export async function createConversation(
   }
 
   // group
-  const uniqParticipants = [...new Set(req.participantUserIds)];
+  const uniqParticipants = [...new Set(req.participantUserIds)].filter((id) => id !== auth.value.userId);
+  if (uniqParticipants.length === 0) {
+    return err(400, "validation_error", "Group must include at least one other participant.", {
+      participantUserIds: ["Must include at least one other participant."],
+    });
+  }
   for (const id of uniqParticipants) {
     const u = await usersRepo.findUserById(db, id);
     if (!u) return err(404, "not_found", "Participant not found.");
   }
-  const memberIds = [auth.value.userId, ...uniqParticipants.filter((id) => id !== auth.value.userId)];
+  const memberIds = [auth.value.userId, ...uniqParticipants];
   const row = await conversationsRepo.createConversation(db, {
     kind: "group",
     title: req.title,
