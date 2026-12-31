@@ -490,7 +490,7 @@ private fun AvatarBubble(label: String, avatarUrl: String?, size: Int) {
         contentAlignment = Alignment.Center,
     ) {
         // avatarUrl intentionally not fetched here (no image dep). Initials are the safe fallback.
-        val _ = avatarUrl
+        val unusedAvatarUrl = avatarUrl
         Text(
             text = rowInitials(label),
             style = if (size >= 48) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,

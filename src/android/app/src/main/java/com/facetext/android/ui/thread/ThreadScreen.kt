@@ -1063,7 +1063,7 @@ private fun ComposerBar(
 @Composable
 private fun Avatar(label: String, avatarUrl: String?, size: Int) {
     // avatarUrl not fetched (no image dep in Ticket 18 scope). Initials fallback is honest.
-    val _ = avatarUrl
+    val unusedAvatarUrl = avatarUrl
     Box(
         modifier = Modifier
             .size(size.dp)
