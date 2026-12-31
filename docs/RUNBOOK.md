@@ -17,6 +17,6 @@
 
 ## Known gaps / blockers (honest)
 - Android: the debug APK is assembled by GitHub Actions with JDK 17 and Android API 35. Emulator interaction, camera capture, and a real WebRTC call still require runtime/device verification.
-- Group live calls: server WS live-session registry enforces cap 6 and relays signals; web UI currently implements 1:1 live flow (mesh group UI not finished). Needs 2+ real clients + reachable TURN for network proof.
+- Group live calls: the web UI contains peer-to-peer mesh signaling for group conversations (up to six total participants), and the server registry enforces the cap and relays signals. Multi-client group-call interoperability and cross-network TURN behavior still need end-to-end verification. Android live calling remains a scaffold: its ThreadViewModel currently selects a no-op transport.
 - Real two-device/browser TURN end-to-end proof not run in this environment.
 - Push notifications, E2E encryption, SFU, iOS are out of scope.
