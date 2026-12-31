@@ -1,6 +1,7 @@
 package com.facetext.android.ui.inbox
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,26 +21,32 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.facetext.android.data.api.FaceTextApi
 import com.facetext.android.data.api.MediaClient
 import com.facetext.android.data.model.ConversationKind
@@ -48,8 +55,8 @@ import com.facetext.android.data.thread.ThreadThemeStore
 import com.facetext.android.ui.thread.ThreadMeta
 import com.facetext.android.ui.thread.ThreadScreen
 import com.facetext.android.ui.thread.ThreadViewModel
-import androidx.compose.runtime.remember
-import androidx.lifecycle.viewmodel.compose.viewModel
+
+private enum class InboxFilter { Primary, Groups, Requests }
 
 @Composable
 fun InboxScreen(
@@ -60,9 +67,13 @@ fun InboxScreen(
     tokenStore: com.facetext.android.data.auth.TokenStore,
     myUserId: String,
     onLogout: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsState()
     val selected = state.rows.firstOrNull { it.conversation.id == state.selectedConversationId }
+    var filter by remember { mutableStateOf(InboxFilter.Primary) }
+    var showSearch by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
 
     if (selected != null) {
         val meta = remember(selected.conversation.id, selected.conversation.kind, selected.otherUser?.avatarUrl, selected.otherMember?.nicknameOverride, selected.otherUser?.username, selected.conversation.title, selected.otherUser?.id) {
@@ -86,111 +97,246 @@ fun InboxScreen(
         return
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-    ) {
-        item {
-            Spacer(Modifier.height(8.dp))
+    val filteredRows = when (filter) {
+        InboxFilter.Primary -> state.rows.filter { it.conversation.kind == ConversationKind.DM }
+        InboxFilter.Groups -> state.rows.filter { it.conversation.kind == ConversationKind.GROUP }
+        InboxFilter.Requests -> emptyList()
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = cs.surfaceContainerLowest) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Messages", style = MaterialTheme.typography.headlineMedium)
-                    val who = state.me?.username
-                    if (!who.isNullOrBlank()) {
-                        Text(
-                            "@$who",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                    modifier = Modifier.weight(1f).clickable(onClick = onOpenSettings),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = state.me?.username ?: "Messages",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("⌄", color = cs.onSurface, fontSize = 18.sp)
+                }
+                IconCircleButton(label = "↻", contentDesc = "Refresh", onClick = viewModel::refresh)
+                Spacer(Modifier.width(4.dp))
+                IconCircleButton(label = "✎", contentDesc = "New message", onClick = { showSearch = !showSearch })
+                Spacer(Modifier.width(4.dp))
+                IconCircleButton(label = "⚙", contentDesc = "Settings", onClick = onOpenSettings)
+            }
+            HorizontalDivider(color = cs.outlineVariant)
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                item {
+                    // Search
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = {
+                                viewModel.onSearchQueryChange(it)
+                                if (it.isNotEmpty()) showSearch = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Search username or chat", color = cs.onSurfaceVariant) },
+                            leadingIcon = { Text("⌕", color = cs.onSurfaceVariant, fontSize = 18.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = cs.primary,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedContainerColor = cs.surfaceContainer,
+                                unfocusedContainerColor = cs.surfaceContainer,
+                            ),
                         )
                     }
                 }
-                Row {
-                    TextButton(onClick = viewModel::refresh) { Text("Refresh") }
-                    TextButton(onClick = onLogout) { Text("Log out") }
+
+                // Notes row
+                item {
+                    NotesStrip(
+                        myUsername = state.me?.username ?: "You",
+                        myNoteText = state.myNote?.text,
+                        myNoteExpiry = state.myNote?.expiresAt,
+                        noteDraft = state.noteDraft,
+                        noteBusy = state.noteBusy,
+                        noteError = state.noteError,
+                        counterpartNotes = state.counterpartNotes,
+                        onDraftChange = viewModel::onNoteDraftChange,
+                        onSave = viewModel::saveNote,
+                        onDelete = viewModel::deleteMyNote,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                // Filter tabs
+                item {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterPill("Primary", selected = filter == InboxFilter.Primary) { filter = InboxFilter.Primary }
+                        FilterPill("Groups", selected = filter == InboxFilter.Groups) { filter = InboxFilter.Groups }
+                        FilterPill("Requests", selected = filter == InboxFilter.Requests) { filter = InboxFilter.Requests }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                // New message / search results / group creation
+                if (showSearch || state.searchQuery.isNotBlank() || state.groupMode || state.searchResults.isNotEmpty() || state.searchError != null) {
+                    item {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("New message", style = MaterialTheme.typography.titleSmall, color = cs.onSurface, modifier = Modifier.weight(1f))
+                                TextButton(onClick = viewModel::toggleGroupMode) {
+                                    Text(if (state.groupMode) "Cancel group" else "New group")
+                                }
+                            }
+                            if (state.groupMode) {
+                                OutlinedTextField(
+                                    value = state.groupTitle,
+                                    onValueChange = viewModel::onGroupTitleChange,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    placeholder = { Text("Group title") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                if (state.groupSelected.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "Selected: " + state.groupSelected.joinToString { it.username },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cs.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Button(
+                                    onClick = viewModel::createGroup,
+                                    enabled = !state.creatingDm && state.groupTitle.trim().isNotEmpty() && state.groupSelected.isNotEmpty(),
+                                    shape = RoundedCornerShape(999.dp),
+                                ) { Text(if (state.creatingDm) "Creating..." else "Create group") }
+                                Spacer(Modifier.height(8.dp))
+                            }
+                            if (state.searchBusy) {
+                                Text("Searching...", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                            if (state.searchError != null) {
+                                Text(state.searchError ?: "", color = cs.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                            state.searchResults.forEach { user ->
+                                val selectedUser = state.groupSelected.any { it.id == user.id }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !state.creatingDm) { if (state.groupMode) viewModel.toggleGroupUser(user) else viewModel.startDmWith(user) }
+                                        .padding(vertical = 10.dp)
+                                        .semantics { contentDescription = if (state.groupMode) "Select ${user.username}" else "Start chat with ${user.username}" },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AvatarBubble(label = user.username, avatarUrl = user.avatarUrl, size = 40)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(user.username, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                                        Text(
+                                            if (state.groupMode) (if (selectedUser) "Selected" else "Tap to add to group")
+                                            else "Tap to start a direct message",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = cs.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (state.groupMode && selectedUser) {
+                                        Text("Added", color = cs.primary, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                HorizontalDivider(color = cs.outlineVariant)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
+
+                // Inbox rows
+                when {
+                    state.loading -> item { Text("Loading conversations...", modifier = Modifier.padding(16.dp), color = cs.onSurfaceVariant) }
+                    state.error != null -> item {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(state.error ?: "Error", color = cs.error)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(onClick = viewModel::refresh) { Text("Try again") }
+                        }
+                    }
+                    filteredRows.isEmpty() -> item {
+                        Text(
+                            when (filter) {
+                                InboxFilter.Requests -> "No requests."
+                                InboxFilter.Groups -> "No group conversations yet."
+                                InboxFilter.Primary -> "No conversations yet. Search for a username to start a message."
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            color = cs.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    else -> items(filteredRows, key = { it.conversation.id }) { row ->
+                        ConversationRow(
+                            row = row,
+                            onClick = { viewModel.selectConversation(row.conversation.id) },
+                        )
+                        HorizontalDivider(color = cs.outlineVariant, modifier = Modifier.padding(start = 76.dp))
+                    }
                 }
             }
-            Spacer(Modifier.height(16.dp))
         }
-
-        item {
-            Text("Notes", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            NotesRow(
-                myUsername = state.me?.username ?: "You",
-                myNoteText = state.myNote?.text,
-                myNoteExpiry = state.myNote?.expiresAt,
-                noteDraft = state.noteDraft,
-                noteBusy = state.noteBusy,
-                noteError = state.noteError,
-                counterpartNotes = state.counterpartNotes,
-                onDraftChange = viewModel::onNoteDraftChange,
-                onSave = viewModel::saveNote,
-                onDelete = viewModel::deleteMyNote,
-            )
-            Spacer(Modifier.height(20.dp))
-        }
-
-        item {
-            Text("New message", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-            NewConversationSection(
-                query = state.searchQuery,
-                results = state.searchResults,
-                searchBusy = state.searchBusy,
-                creating = state.creatingDm,
-                error = state.searchError,
-                groupMode = state.groupMode,
-                groupTitle = state.groupTitle,
-                groupSelected = state.groupSelected,
-                onQueryChange = viewModel::onSearchQueryChange,
-                onPickUser = { user ->
-                    if (state.groupMode) viewModel.toggleGroupUser(user) else viewModel.startDmWith(user)
-                },
-                onToggleGroupMode = viewModel::toggleGroupMode,
-                onGroupTitleChange = viewModel::onGroupTitleChange,
-                onToggleGroupUser = viewModel::toggleGroupUser,
-                onCreateGroup = viewModel::createGroup,
-            )
-            Spacer(Modifier.height(20.dp))
-        }
-
-        item {
-            Text("Inbox", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(8.dp))
-        }
-
-        when {
-            state.loading -> item { Text("Loading conversations...") }
-            state.error != null -> item {
-                Text(state.error ?: "Error", color = MaterialTheme.colorScheme.error)
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = viewModel::refresh) { Text("Try again") }
-            }
-            state.rows.isEmpty() -> item {
-                Text(
-                    "No conversations yet. Search for a username to start a message.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            else -> items(state.rows, key = { it.conversation.id }) { row ->
-                ConversationRow(
-                    row = row,
-                    onClick = { viewModel.selectConversation(row.conversation.id) },
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-            }
-        }
-
-        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
 @Composable
-private fun NotesRow(
+private fun IconCircleButton(label: String, contentDesc: String, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = contentDesc },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = cs.onSurface, fontSize = 18.sp)
+    }
+}
+
+@Composable
+private fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) cs.onSurface else cs.surfaceContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) cs.surfaceContainerLowest else cs.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun NotesStrip(
     myUsername: String,
     myNoteText: String?,
     myNoteExpiry: String?,
@@ -202,223 +348,100 @@ private fun NotesRow(
     onSave: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "my-note") {
-            NoteComposerCard(
-                username = myUsername,
-                noteText = myNoteText,
-                noteExpiry = myNoteExpiry,
-                draft = noteDraft,
-                busy = noteBusy,
-                error = noteError,
-                onDraftChange = onDraftChange,
-                onSave = onSave,
-                onDelete = onDelete,
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)) {
+                NoteBubble(text = myNoteText ?: "Note...", muted = myNoteText == null)
+                Spacer(Modifier.height(6.dp))
+                Box {
+                    AvatarBubble(label = myUsername, avatarUrl = null, size = 56)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(cs.primary)
+                            .border(2.dp, cs.surfaceContainerLowest, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("+", color = cs.onPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Your note", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1)
+            }
         }
         items(counterpartNotes, key = { "note-${it.note.userId}" }) { item ->
-            ReadOnlyNoteCard(item)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)) {
+                NoteBubble(text = item.note.text, muted = false)
+                Spacer(Modifier.height(6.dp))
+                AvatarBubble(label = item.label, avatarUrl = item.user?.avatarUrl, size = 56)
+                Spacer(Modifier.height(4.dp))
+                Text(item.label, style = MaterialTheme.typography.labelSmall, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
-}
 
-@Composable
-private fun NoteComposerCard(
-    username: String,
-    noteText: String?,
-    noteExpiry: String?,
-    draft: String,
-    busy: Boolean,
-    error: String?,
-    onDraftChange: (String) -> Unit,
-    onSave: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.width(220.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+    // Inline note composer (keeps existing functionality) - compact.
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        if (myNoteText != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AvatarBubble(label = username, avatarUrl = null, size = 36)
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text("Your note", style = MaterialTheme.typography.labelLarge)
-                    Text("@$username", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                Text("Your note: ", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                Text(formatExpiry(myNoteExpiry ?: ""), style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDelete, enabled = !noteBusy) { Text(if (noteBusy) "Working..." else "Delete note") }
             }
-            Spacer(Modifier.height(8.dp))
-            if (noteText != null) {
-                Text(noteText, style = MaterialTheme.typography.bodyMedium)
-                if (noteExpiry != null) {
-                    Text(
-                        formatExpiry(noteExpiry),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = onDelete,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (busy) "Working..." else "Delete note") }
-            } else {
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
-                    value = draft,
+                    value = noteDraft,
                     onValueChange = onDraftChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Share a note") },
-                    minLines = 2,
-                    maxLines = 3,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Share a note") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = onSave,
-                    enabled = !busy && draft.trim().isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (busy) "Saving..." else "Save note") }
+                    enabled = !noteBusy && noteDraft.trim().isNotEmpty(),
+                    shape = RoundedCornerShape(999.dp),
+                ) { Text(if (noteBusy) "..." else "Save") }
             }
-            if (error != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
+        }
+        if (noteError != null) {
+            Text(noteError, color = cs.error, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
 @Composable
-private fun ReadOnlyNoteCard(item: NoteCardUi) {
-    Card(
-        modifier = Modifier.width(180.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+private fun NoteBubble(text: String, muted: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (muted) cs.surfaceContainer else cs.surfaceContainerLow)
+            .border(1.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AvatarBubble(label = item.label, avatarUrl = item.user?.avatarUrl, size = 36)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    item.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(item.note.text, style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                formatExpiry(item.note.expiresAt),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun NewConversationSection(
-    query: String,
-    results: List<UserDTO>,
-    searchBusy: Boolean,
-    creating: Boolean,
-    error: String?,
-    groupMode: Boolean,
-    groupTitle: String,
-    groupSelected: List<UserDTO>,
-    onQueryChange: (String) -> Unit,
-    onPickUser: (UserDTO) -> Unit,
-    onToggleGroupMode: () -> Unit,
-    onGroupTitleChange: (String) -> Unit,
-    onToggleGroupUser: (UserDTO) -> Unit,
-    onCreateGroup: () -> Unit,
-) {
-    Column {
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Search by username") },
-            singleLine = true,
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (muted) cs.onSurfaceVariant else cs.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            lineHeight = 14.sp,
         )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = onToggleGroupMode) {
-                Text(if (groupMode) "Cancel group" else "New group")
-            }
-            if (groupMode) {
-                Text(
-                    "${groupSelected.size} selected",
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        if (groupMode) {
-            OutlinedTextField(
-                value = groupTitle,
-                onValueChange = onGroupTitleChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Group title") },
-                singleLine = true,
-            )
-            if (groupSelected.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Selected: " + groupSelected.joinToString { it.username },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = onCreateGroup,
-                enabled = !creating && groupTitle.trim().isNotEmpty() && groupSelected.isNotEmpty(),
-            ) { Text(if (creating) "Creating..." else "Create group") }
-            Spacer(Modifier.height(8.dp))
-        }
-        if (searchBusy) {
-            Text("Searching...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        if (error != null) {
-            Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-        results.forEach { user ->
-            val selected = groupSelected.any { it.id == user.id }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !creating) { onPickUser(user) }
-                    .padding(vertical = 10.dp)
-                    .semantics { contentDescription = if (groupMode) "Select ${user.username}" else "Start chat with ${user.username}" },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AvatarBubble(label = user.username, avatarUrl = user.avatarUrl, size = 40)
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(user.username, style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        if (groupMode) (if (selected) "Selected" else "Tap to add to group")
-                        else "Tap to start a direct message",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (groupMode && selected) {
-                    Text("Added", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-        }
     }
 }
 
 @Composable
 private fun ConversationRow(row: InboxRowUi, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
     val label = rowLabel(row)
     val unread = isUnread(row)
     val time = formatTimeShort(row.conversation.lastMessageAt)
@@ -426,29 +449,26 @@ private fun ConversationRow(row: InboxRowUi, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
             .semantics { contentDescription = if (unread) "$label, unread" else label },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AvatarBubble(label = label, avatarUrl = row.otherUser?.avatarUrl, size = 48)
+        AvatarBubble(label = label, avatarUrl = row.otherUser?.avatarUrl, size = 52)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     label,
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                    fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Medium,
+                    color = cs.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 if (time.isNotEmpty()) {
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        time,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text(time, style = MaterialTheme.typography.bodySmall, color = if (unread) cs.primary else cs.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(2.dp))
@@ -460,7 +480,8 @@ private fun ConversationRow(row: InboxRowUi, onClick: () -> Unit) {
                     else -> "No messages yet"
                 },
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (unread) cs.onSurface else cs.onSurfaceVariant,
+                fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -469,9 +490,9 @@ private fun ConversationRow(row: InboxRowUi, onClick: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Box(
                 modifier = Modifier
-                    .size(10.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
+                    .background(cs.primary)
                     .semantics { contentDescription = "Unread" },
             )
         }
@@ -480,22 +501,21 @@ private fun ConversationRow(row: InboxRowUi, onClick: () -> Unit) {
 
 @Composable
 private fun AvatarBubble(label: String, avatarUrl: String?, size: Int) {
-    // avatarUrl is rendered as initials when image loading is not available (no Coil dep added).
-    // This keeps the UI honest and functional; image loading can be added with media stack.
+    // avatarUrl not fetched (no image dep in this module scope); initials are the safe fallback.
+    val cs = MaterialTheme.colorScheme
+    val unusedAvatarUrl = avatarUrl
     Box(
         modifier = Modifier
             .size(size.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
+            .background(cs.primaryContainer),
         contentAlignment = Alignment.Center,
     ) {
-        // avatarUrl intentionally not fetched here (no image dep). Initials are the safe fallback.
-        val unusedAvatarUrl = avatarUrl
         Text(
             text = rowInitials(label),
             style = if (size >= 48) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            color = cs.onPrimaryContainer,
+            fontWeight = FontWeight.SemiBold,
         )
     }
 }
-

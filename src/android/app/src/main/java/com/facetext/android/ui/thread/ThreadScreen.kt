@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,10 +44,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.facetext.android.data.api.MediaClient
 import com.facetext.android.data.api.PickedMedia
@@ -81,15 +83,18 @@ import com.facetext.android.data.model.ConversationKind
 import com.facetext.android.data.model.MessageDTO
 import com.facetext.android.data.model.ReactionDTO
 import com.facetext.android.data.thread.ThreadThemeId
-import kotlinx.coroutines.delay
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val LiveRed = Color(0xFFE11D48)
+private val LiveGreen = Color(0xFF16A34A)
 
 @Composable
 fun ThreadScreen(
@@ -121,7 +126,6 @@ fun ThreadScreen(
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickAndSend(it) }
     val pickVoice = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickAndSend(it) }
 
-    // Scroll to bottom on first load and when a new message is appended.
     LaunchedEffect(state.loading, state.messages.size) {
         if (!state.loading && state.messages.isNotEmpty()) {
             val count = state.messages.size
@@ -151,7 +155,7 @@ fun ThreadScreen(
             onDeclineLive = viewModel::declineLiveCall,
             onEndLive = { viewModel.endLiveCall() },
         )
-        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
         Box(
             modifier = Modifier
@@ -162,6 +166,7 @@ fun ThreadScreen(
                 LiveOverlay(
                     live = state.live,
                     myUserId = state.myUserId,
+                    peerLabel = meta.label,
                     messages = state.messages,
                     onSendReaction = { viewModel.sendLiveReaction() },
                     onEnd = { viewModel.endLiveCall() },
@@ -185,8 +190,8 @@ fun ThreadScreen(
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         state = listState,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         if (state.hasMore) {
                             item(key = "load-older") {
@@ -295,18 +300,41 @@ private fun ThreadHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("Back") }
-            Avatar(label = meta.label, avatarUrl = meta.avatarUrl, size = 40)
+            IconCircleButton(
+                label = "←",
+                contentDesc = "Back to inbox",
+                onClick = onBack,
+                container = Color.Transparent,
+                content = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(6.dp))
+            Box {
+                Avatar(label = meta.label, avatarUrl = meta.avatarUrl, size = 40)
+                if (live.peerPresent || meta.kind == ConversationKind.DM) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(if (live.peerPresent) LiveGreen else MaterialTheme.colorScheme.outlineVariant)
+                            .padding(2.dp),
+                    ) {
+                        Box(Modifier.fillMaxSize().clip(CircleShape).background(if (live.peerPresent) LiveGreen else MaterialTheme.colorScheme.outlineVariant))
+                    }
+                }
+            }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     meta.label,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 val status = when {
                     meta.kind == ConversationKind.GROUP -> "Group"
@@ -318,49 +346,121 @@ private fun ThreadHeader(
                 }
                 Text(
                     status,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.labelSmall,
                     color = if (live.peerPresent || live.phase != LivePhase.IDLE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            // Live button: DM only, shown when peer is present (or call already active).
+
             if (meta.peerUserId != null && meta.kind == ConversationKind.DM) {
                 when (live.phase) {
                     LivePhase.IDLE -> {
-                        TextButton(
+                        LivePillButton(
+                            label = "Live",
                             onClick = onStartLive,
                             enabled = live.peerPresent,
-                        ) { Text("Live") }
+                        )
                     }
                     LivePhase.INCOMING -> {
-                        TextButton(onClick = onAcceptLive) { Text("Join") }
-                        TextButton(onClick = onDeclineLive) { Text("Decline") }
+                        LivePillButton(label = "Join", onClick = onAcceptLive, enabled = true)
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = onDeclineLive) {
+                            Text("Decline", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                     LivePhase.OUTGOING, LivePhase.CONNECTING, LivePhase.LIVE -> {
-                        TextButton(onClick = onEndLive) { Text("End") }
+                        LivePillButton(label = "End", onClick = onEndLive, enabled = true, destructive = true)
                     }
+                }
+                Spacer(Modifier.width(6.dp))
+            }
+
+            Surface(
+                onClick = { /* theme row is below; this is a visual affordance */ },
+                shape = CircleShape,
+                color = Color.Transparent,
+                enabled = false,
+            ) {
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Text("◐", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+
+        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier
-                .padding(start = 8.dp, bottom = 2.dp)
+                .padding(start = 4.dp)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 "Theme",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             ThreadThemeId.entries.forEach { option ->
-                ThemeDot(
-                    option = option,
-                    selected = option == theme,
-                    onClick = { onThemeChange(option) },
-                )
+                ThemeDot(option = option, selected = option == theme, onClick = { onThemeChange(option) })
             }
+        }
+    }
+}
+
+@Composable
+private fun IconCircleButton(
+    label: String,
+    contentDesc: String,
+    onClick: () -> Unit,
+    container: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    content: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = container,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .semantics { contentDescription = contentDesc },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, color = content, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun LivePillButton(
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean,
+    destructive: Boolean = false,
+) {
+    val bg = if (destructive || label == "Live" || label == "Join") LiveRed else MaterialTheme.colorScheme.surfaceVariant
+    val fg = if (destructive || label == "Live" || label == "Join") Color.White else MaterialTheme.colorScheme.onSurface
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        color = if (enabled) bg else bg.copy(alpha = 0.45f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (label == "Live" || label == "Join") {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.9f)))
+            }
+            Text(
+                label,
+                color = if (enabled) fg else fg.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -372,7 +472,7 @@ private fun ThemeDot(option: ThreadThemeId, selected: Boolean, onClick: () -> Un
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+            .background(if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
             .semantics { contentDescription = "${option.label} theme${if (selected) ", selected" else ""}" }
             .themeTap(onClick = onClick),
     ) {
@@ -422,10 +522,10 @@ private fun MessageBubble(
     val bubbleColor = if (isMine) palette.ownBubble else palette.otherBubble
     val textColor = if (isMine) palette.ownText else palette.otherText
     val shape = RoundedCornerShape(
-        topStart = 18.dp,
-        topEnd = 18.dp,
-        bottomStart = if (isMine) 18.dp else 4.dp,
-        bottomEnd = if (isMine) 4.dp else 18.dp,
+        topStart = 16.dp,
+        topEnd = 16.dp,
+        bottomStart = if (isMine) 16.dp else 6.dp,
+        bottomEnd = if (isMine) 6.dp else 16.dp,
     )
     var showActions by remember(message.id) { mutableStateOf(false) }
     var showBurst by remember(message.id) { mutableStateOf(false) }
@@ -466,12 +566,18 @@ private fun MessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
     ) {
+        if (!replyPreview.isNullOrBlank() && isMine) {
+            ReplyPreviewChip(preview = replyPreview, alignEnd = true)
+            Spacer(Modifier.height(4.dp))
+        }
         Box(contentAlignment = Alignment.Center) {
             Surface(
                 color = bubbleColor,
                 shape = shape,
+                border = if (isMine) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                shadowElevation = 0.dp,
                 modifier = Modifier
-                    .widthIn(max = 300.dp)
+                    .widthIn(max = 292.dp)
                     .combinedClickable(
                         onClick = onReply,
                         onDoubleClick = {
@@ -485,24 +591,24 @@ private fun MessageBubble(
                         else "Message. Double-tap to react. Long-press for options."
                     },
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    if (!replyPreview.isNullOrBlank()) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    if (!replyPreview.isNullOrBlank() && !isMine) {
                         Text(
                             replyPreview,
                             style = MaterialTheme.typography.labelSmall,
-                            color = textColor.copy(alpha = 0.8f),
+                            color = textColor.copy(alpha = 0.82f),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .padding(bottom = 6.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(textColor.copy(alpha = 0.10f))
+                                .background(textColor.copy(alpha = 0.08f))
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                     val body = message.body?.takeIf { it.isNotBlank() }
                     if (body != null) {
-                        Text(text = body, style = MaterialTheme.typography.bodyMedium, color = textColor)
+                        Text(text = body, style = MaterialTheme.typography.bodyMedium, color = textColor, lineHeight = 20.sp)
                     }
                     if (message.mediaId != null) {
                         if (body != null) Spacer(Modifier.height(8.dp))
@@ -519,7 +625,7 @@ private fun MessageBubble(
                 }
             }
 
-            androidx.compose.animation.AnimatedVisibility(
+            AnimatedVisibility(
                 visible = showBurst,
                 enter = scaleIn(initialScale = 0.4f) + fadeIn(),
                 exit = scaleOut(targetScale = 1.2f) + fadeOut(),
@@ -549,6 +655,36 @@ private fun MessageBubble(
 }
 
 @Composable
+private fun ReplyPreviewChip(preview: String, alignEnd: Boolean) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 280.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(start = 0.dp)
+        ) {
+            Row {
+                Box(
+                    Modifier
+                        .width(3.dp)
+                        .height(28.dp)
+                        .background(LiveRed.copy(alpha = 0.75f))
+                )
+                Text(
+                    preview,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReactionChips(
     reactions: List<ReactionDTO>,
     myUserId: String,
@@ -566,8 +702,9 @@ private fun ReactionChips(
         grouped.forEach { (emoji, items) ->
             val mine = items.any { it.userId == myUserId }
             Surface(
-                color = if (mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                color = if (mine) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
                 shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
             ) {
                 Text(
                     text = if (items.size > 1) "$emoji ${items.size}" else emoji,
@@ -600,17 +737,11 @@ private fun MessageActionsDialog(
     val myEmoji = reactions.firstOrNull { it.userId == myUserId }?.emoji
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
         title = { Text("Message") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "React",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text("React", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -618,28 +749,19 @@ private fun MessageActionsDialog(
                     quick.forEach { emoji ->
                         val selected = myEmoji == emoji
                         TextButton(onClick = { onReact(emoji) }) {
-                            Text(
-                                text = if (selected) "$emoji ✓" else emoji,
-                                style = MaterialTheme.typography.titleMedium,
-                            )
+                            Text(text = if (selected) "$emoji ✓" else emoji, style = MaterialTheme.typography.titleMedium)
                         }
                     }
                 }
                 HorizontalDivider()
-                TextButton(onClick = onReply, modifier = Modifier.fillMaxWidth()) {
-                    Text("Reply")
-                }
+                TextButton(onClick = onReply, modifier = Modifier.fillMaxWidth()) { Text("Reply") }
                 TextButton(
                     onClick = onCopy,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !message.body.isNullOrBlank(),
-                ) {
-                    Text("Copy")
-                }
+                ) { Text("Copy") }
                 if (message.mediaId != null) {
-                    TextButton(onClick = onDownload, modifier = Modifier.fillMaxWidth()) {
-                        Text("Download")
-                    }
+                    TextButton(onClick = onDownload, modifier = Modifier.fillMaxWidth()) { Text("Download") }
                 }
             }
         },
@@ -820,7 +942,7 @@ private fun VideoPlayerDialog(path: String, onDismiss: () -> Unit) {
                             mp.isLooping = false
                             start()
                         }
-                        setOnErrorListener { _, _, _ -> true } // show nothing; Close remains available
+                        setOnErrorListener { _, _, _ -> true }
                     }
                 },
                 modifier = Modifier
@@ -857,7 +979,6 @@ private fun saveMediaToDownloads(context: Context, cached: Pair<File, String>?) 
             resolver.update(uri, values, null, null)
             Toast.makeText(context, "Saved to Downloads/FaceText", Toast.LENGTH_SHORT).show()
         } else {
-            // API 26-28: no WRITE_EXTERNAL_STORAGE permission; save to app-specific external dir.
             val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
             val outFile = File(dir, name)
             file.copyTo(outFile, overwrite = true)
@@ -865,142 +986,6 @@ private fun saveMediaToDownloads(context: Context, cached: Pair<File, String>?) 
         }
     } catch (_: Exception) {
         Toast.makeText(context, "Could not save media.", Toast.LENGTH_SHORT).show()
-    }
-}
-
-@Composable
-private fun LiveOverlay(
-    live: LiveCallUiState,
-    myUserId: String,
-    messages: List<MessageDTO>,
-    onSendReaction: () -> Unit,
-    onEnd: () -> Unit,
-) {
-    // VIDEO-ONLY INVARIANT: this UI never requests/captures audio; real transport must
-    // attach video tracks only (no audio track/source). WebRTC SDK not added in this ticket.
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-    ) {
-        // Remote video surface placeholder (real SurfaceViewRenderer/EglRenderer when SDK wired).
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF111111)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                when {
-                    live.hasRemoteVideo -> "Remote video"
-                    live.phase == LivePhase.OUTGOING -> "Calling…"
-                    live.phase == LivePhase.INCOMING -> "Incoming call…"
-                    live.phase == LivePhase.CONNECTING -> "Connecting…"
-                    else -> "Waiting for peer video"
-                } + "\n(WebRTC SDK required for media)",
-                color = Color(0xFFDDDDDD),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-
-        // Local PiP placeholder (camera capture must be video-only when SDK is wired).
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 20.dp, end = 20.dp)
-                .size(width = 96.dp, height = 140.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF2A2A2A)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                if (live.hasLocalVideo) "You" else "Camera\n(video only)",
-                color = Color(0xFFEEEEEE),
-                style = MaterialTheme.typography.labelSmall,
-            )
-        }
-
-        // Floating messages + ephemeral drafts over video.
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 12.dp, bottom = 72.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val recent = messages.takeLast(4)
-            recent.forEach { msg ->
-                val mine = msg.senderId == myUserId
-                val text = msg.body?.takeIf { it.isNotBlank() } ?: if (msg.mediaId != null) "Media" else ""
-                if (text.isNotBlank()) {
-                    Surface(
-                        color = if (mine) Color(0xCC2E7D5B) else Color(0xAA222222),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.align(if (mine) Alignment.End else Alignment.Start),
-                    ) {
-                        Text(
-                            text,
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            // Ephemeral ghost drafts (never persisted/logged).
-            live.peerDrafts.forEach { d ->
-                Surface(
-                    color = Color(0x66FFFFFF),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(
-                        d.text,
-                        color = Color(0xFFEEEEEE),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        // Floating live reactions.
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            live.reactions.takeLast(4).forEach { r ->
-                Text(r.reaction, style = MaterialTheme.typography.headlineMedium)
-            }
-        }
-
-        // Controls.
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (live.error != null) {
-                Text(
-                    live.error,
-                    color = Color(0xFFFFCCCB),
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onSendReaction) { Text("❤") }
-                Button(onClick = onEnd) { Text("End") }
-            }
-        }
     }
 }
 
@@ -1025,7 +1010,7 @@ private fun ComposerBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         if (replyTo != null) {
             Row(
@@ -1037,6 +1022,8 @@ private fun ComposerBar(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(Modifier.width(3.dp).height(28.dp).background(palette.ownBubble.copy(alpha = 0.8f)))
+                Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         if (replyTo.senderId == myUserId) "Replying to yourself" else "Replying",
@@ -1045,8 +1032,7 @@ private fun ComposerBar(
                         color = palette.otherText,
                     )
                     Text(
-                        replyTo.body?.takeIf { it.isNotBlank() }
-                            ?: if (replyTo.mediaId != null) "Media" else "Message",
+                        replyTo.body?.takeIf { it.isNotBlank() } ?: if (replyTo.mediaId != null) "Media" else "Message",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.otherText.copy(alpha = 0.85f),
                         maxLines = 1,
@@ -1065,14 +1051,16 @@ private fun ComposerBar(
         if (uploading) {
             Text("Uploading media...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
         }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TextButton(onClick = onPickPhoto, enabled = !uploading && !sending) { Text("Photo") }
-            TextButton(onClick = onPickVideo, enabled = !uploading && !sending) { Text("Video") }
-            TextButton(onClick = onPickVoice, enabled = !uploading && !sending) { Text("Audio") }
+            AttachPill("Photo", onClick = onPickPhoto, enabled = !uploading && !sending)
+            AttachPill("Video", onClick = onPickVideo, enabled = !uploading && !sending)
+            AttachPill("Audio", onClick = onPickVoice, enabled = !uploading && !sending)
         }
+        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,
@@ -1081,24 +1069,57 @@ private fun ComposerBar(
                 value = draft,
                 onValueChange = onDraftChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Message...") },
+                placeholder = { Text("Message...", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                 minLines = 1,
                 maxLines = 5,
+                shape = RoundedCornerShape(22.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    focusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                ),
             )
             Spacer(Modifier.width(8.dp))
-            Button(
+            Surface(
                 onClick = onSend,
                 enabled = draft.trim().isNotEmpty() && !sending && !uploading,
+                shape = CircleShape,
+                color = if (draft.trim().isNotEmpty() && !sending && !uploading) palette.ownBubble else MaterialTheme.colorScheme.surfaceContainerHigh,
             ) {
-                Text(if (sending) "Sending" else "Send")
+                Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (sending) "…" else "↑",
+                        color = if (draft.trim().isNotEmpty() && !sending && !uploading) palette.ownText else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
+private fun AttachPill(label: String, onClick: () -> Unit, enabled: Boolean) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(999.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
 private fun Avatar(label: String, avatarUrl: String?, size: Int) {
-    // avatarUrl not fetched (no image dep in Ticket 18 scope). Initials fallback is honest.
     val unusedAvatarUrl = avatarUrl
     Box(
         modifier = Modifier
@@ -1131,42 +1152,42 @@ private fun threadPalette(theme: ThreadThemeId): ThreadPalette {
             backdrop = scheme.surface,
             ownBubble = scheme.primary,
             ownText = scheme.onPrimary,
-            otherBubble = scheme.surfaceVariant,
+            otherBubble = scheme.surfaceContainerHigh,
             otherText = scheme.onSurface,
         )
         ThreadThemeId.OCEAN -> ThreadPalette(
             backdrop = scheme.surface,
             ownBubble = Color(0xFF1E6FA3),
             ownText = Color(0xFFFFFFFF),
-            otherBubble = Color(0xFFD7ECF8),
-            otherText = Color(0xFF0F2A3A),
+            otherBubble = scheme.surfaceContainerHigh,
+            otherText = scheme.onSurface,
         )
         ThreadThemeId.SUNSET -> ThreadPalette(
             backdrop = scheme.surface,
             ownBubble = Color(0xFFC45A2A),
             ownText = Color(0xFFFFFFFF),
-            otherBubble = Color(0xFFFBE3D8),
-            otherText = Color(0xFF3A1C10),
+            otherBubble = scheme.surfaceContainerHigh,
+            otherText = scheme.onSurface,
         )
         ThreadThemeId.LAVENDER -> ThreadPalette(
             backdrop = scheme.surface,
             ownBubble = Color(0xFF7A5CC6),
             ownText = Color(0xFFFFFFFF),
-            otherBubble = Color(0xFFEAE3F8),
-            otherText = Color(0xFF2A1F45),
+            otherBubble = scheme.surfaceContainerHigh,
+            otherText = scheme.onSurface,
         )
         ThreadThemeId.ROSE -> ThreadPalette(
             backdrop = scheme.surface,
             ownBubble = Color(0xFFD45C8C),
             ownText = Color(0xFFFFFFFF),
-            otherBubble = Color(0xFFF8E3EB),
-            otherText = Color(0xFF3D1828),
+            otherBubble = scheme.surfaceContainerHigh,
+            otherText = scheme.onSurface,
         )
         ThreadThemeId.GRAPHITE -> ThreadPalette(
             backdrop = scheme.surface,
             ownBubble = Color(0xFF3A3F45),
             ownText = Color(0xFFF5F5F5),
-            otherBubble = scheme.surfaceVariant,
+            otherBubble = scheme.surfaceContainerHigh,
             otherText = scheme.onSurface,
         )
     }
@@ -1185,7 +1206,7 @@ private fun initials(label: String): String {
     val first = parts.getOrNull(0)?.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
     val second = parts.getOrNull(1)?.firstOrNull()?.uppercaseChar()?.toString()
         ?: parts.getOrNull(0)?.drop(1)?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
-    return first + second
+    return (first + second)
 }
 
 private fun decodeBitmap(path: String, maxPx: Int = 1280): android.graphics.Bitmap? {

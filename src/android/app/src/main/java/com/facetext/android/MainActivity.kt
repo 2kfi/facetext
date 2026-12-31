@@ -9,6 +9,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.facetext.android.data.api.ApiClient
@@ -20,7 +23,9 @@ import com.facetext.android.ui.inbox.InboxScreen
 import com.facetext.android.ui.inbox.InboxViewModel
 import com.facetext.android.ui.login.LoginScreen
 import com.facetext.android.ui.login.LoginViewModel
+import com.facetext.android.ui.settings.SettingsScreen
 import com.facetext.android.ui.theme.FaceTextTheme
+import com.facetext.android.ui.theme.ThemeMode
 
 class MainActivity : ComponentActivity() {
     private lateinit var tokenStore: TokenStore
@@ -36,13 +41,30 @@ class MainActivity : ComponentActivity() {
         wsClient = WsClient(tokenStore)
 
         setContent {
-            FaceTextTheme {
+            var themeMode by rememberSaveable { mutableStateOf(ThemeMode.System) }
+            var showSettings by rememberSaveable { mutableStateOf(false) }
+            FaceTextTheme(themeMode = themeMode) {
                 val loginVm: LoginViewModel = viewModel(factory = LoginViewModel.factory(api, tokenStore))
                 val state by loginVm.state.collectAsState()
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLowest) {
                     val user = state.user
                     if (user == null) {
+                        showSettings = false
                         LoginScreen(loginVm)
+                    } else if (showSettings) {
+                        SettingsScreen(
+                            username = user.username,
+                            serverLabel = "self-hosted",
+                            themeMode = themeMode,
+                            onThemeModeChange = { themeMode = it },
+                            onBack = { showSettings = false },
+                            onLogout = {
+                                showSettings = false
+                                wsClient.close()
+                                tokenStore.clear()
+                                loginVm.logout()
+                            },
+                        )
                     } else {
                         val inboxVm: InboxViewModel = viewModel(
                             key = "inbox-${user.id}",
@@ -60,6 +82,7 @@ class MainActivity : ComponentActivity() {
                                 inboxVm.logout()
                                 loginVm.logout()
                             },
+                            onOpenSettings = { showSettings = true },
                         )
                     }
                 }

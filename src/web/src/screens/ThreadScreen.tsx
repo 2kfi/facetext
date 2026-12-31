@@ -1515,24 +1515,29 @@ export function ThreadScreen({
   return (
     <>
       <div className="detail-header thread-header">
-        <button type="button" className="secondary-button back-button" onClick={onBack}>
-          Back
+        <button type="button" className="icon-btn mobile-back" onClick={onBack} aria-label="Back to conversations">
+          <span className="material-symbols-outlined" aria-hidden="true">arrow_back</span>
         </button>
         <Avatar user={conversation.kind === "dm" ? otherUser : undefined} label={label} />
         <div className="thread-header-main">
           <h2 className="pane-title detail-title">{label}</h2>
-          <p className="home-muted thread-subtitle">{headerNote}</p>
+          <p className="home-muted thread-subtitle">
+            {conversation.kind === "dm" && peerPresent ? <span className="dot online" style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: "var(--live-green)", marginRight: 6, verticalAlign: "middle" }} /> : null}
+            {headerNote}
+            {conversation.kind === "dm" && peerPresent ? " · Active now" : ""}
+          </p>
         </div>
         {liveButtonVisible && (
           <div className="thread-live-action">
             <button
               type="button"
-              className="secondary-button thread-live-button"
+              className="primary-button thread-live-button"
               onClick={() => void startOutgoingCall()}
               disabled={liveDisabled}
               aria-label={peerPresent ? "Start live video" : "Live video unavailable while peer is offline"}
               title={liveTitle}
             >
+              <span className="material-symbols-outlined" style={{ fontSize: 18 }} aria-hidden="true">videocam</span>
               Live
             </button>
             {!peerPresent && <span className="thread-live-hint">requires presence</span>}
