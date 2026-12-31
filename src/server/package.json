@@ -1,0 +1,20 @@
+{
+  "name": "@facetext/server",
+  "private": true,
+  "type": "module",
+  "version": "0.0.0",
+  "scripts": {
+    "test": "node --experimental-strip-types --test src/db/__tests__/*.test.ts",
+    "test:db:sqlite": "node --experimental-strip-types --test src/db/__tests__/*.test.ts",
+    "test:db:pg": "TEST_POSTGRES_URL=${TEST_POSTGRES_URL:-} node --experimental-strip-types --test src/db/__tests__/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.7.2"
+  }
+}
