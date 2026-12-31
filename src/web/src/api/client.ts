@@ -1,4 +1,4 @@
-import type { ErrorEnvelope, UserDTO } from "../../../shared/api";
+import type { ErrorEnvelope, MediaKind, MediaDTO, UserDTO } from "../../../shared/api";
 import { isErrorEnvelope } from "../../../shared/api";
 import type {
   AuthResponse,
@@ -190,4 +190,95 @@ export function markConversationRead(
 
 export function getRtcConfig(): Promise<RtcConfig> {
   return request<RtcConfig>("/rtc/config");
+}
+
+export interface MediaUploadIntent {
+  media: MediaDTO;
+  upload: { url: string; method: "PUT"; headers?: Record<string, string>; expiresAt: string };
+}
+
+// Client-side caps mirror server limits (server enforces; these are UX guards only).
+export const MEDIA_MAX_BYTES: Record<MediaKind, number> = {
+  photo: 25 * 1024 * 1024,
+  video: 200 * 1024 * 1024,
+  voice: 25 * 1024 * 1024,
+};
+
+export function createMediaIntent(input: {
+  kind: MediaKind;
+  mimeType: string;
+  sizeBytes: number;
+  conversationId?: string;
+}): Promise<MediaUploadIntent> {
+  return request<MediaUploadIntent>("/media/intents", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function uploadMediaToUrl(
+  upload: MediaUploadIntent["upload"],
+  file: Blob,
+): Promise<void> {
+  // PUT raw bytes. Server local upload requires bearer auth; do not force a Content-Type.
+  const headers = new Headers();
+  if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
+  const res = await fetch(upload.url, {
+    method: upload.method,
+    headers,
+    body: file,
+  });
+  if (res.ok || res.status === 204) return;
+  const text = await res.text().catch(() => "");
+  let message = `Upload failed (${res.status})`;
+  let code = "upload_failed";
+  try {
+    const data: unknown = JSON.parse(text);
+    if (isErrorEnvelope(data)) {
+      message = data.message;
+      code = data.code;
+    }
+  } catch {
+    // ignore parse error; fall back to generic message
+  }
+  throw new ApiClientError(res.status, { code, message });
+}
+
+export function completeMediaUpload(mediaId: string): Promise<{ media: MediaDTO }> {
+  return request<{ media: MediaDTO }>(`/media/${encodeURIComponent(mediaId)}/complete`, {
+    method: "POST",
+  });
+}
+
+export async function fetchMediaBlob(
+  mediaId: string,
+): Promise<{ blob: Blob; filename: string; contentType: string }> {
+  const headers = new Headers();
+  if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
+  const res = await fetch(`${API_BASE_URL}/media/${encodeURIComponent(mediaId)}/download`, {
+    method: "GET",
+    headers,
+    credentials: "include",
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let message = `Download failed (${res.status})`;
+    let code = "http_error";
+    try {
+      const data: unknown = JSON.parse(text);
+      if (isErrorEnvelope(data)) {
+        message = data.message;
+        code = data.code;
+      }
+    } catch {
+      // ignore
+    }
+    throw new ApiClientError(res.status, { code, message });
+  }
+  const blob = await res.blob();
+  const contentType = res.headers.get("content-type") || blob.type || "application/octet-stream";
+  const cd = res.headers.get("content-disposition") || "";
+  const match = cd.match(/filename="?([^";]+)"?/i);
+  const filename = match?.[1] || `media-${mediaId}`;
+  return { blob, filename, contentType };
 }

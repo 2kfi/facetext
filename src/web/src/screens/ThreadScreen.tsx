@@ -1,6 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import type { ConversationDTO, MemberDTO, MessageDTO, UserDTO } from "../../../shared/api";
-import { ApiClientError, getRtcConfig, listMessages, markConversationRead, sendMessage } from "../api/client";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import type { ConversationDTO, MediaKind, MemberDTO, MessageDTO, UserDTO } from "../../../shared/api";
+import {
+  ApiClientError,
+  MEDIA_MAX_BYTES,
+  completeMediaUpload,
+  createMediaIntent,
+  fetchMediaBlob,
+  getRtcConfig,
+  listMessages,
+  markConversationRead,
+  sendMessage,
+  uploadMediaToUrl,
+} from "../api/client";
 import type { WsClient } from "../api/ws";
 import type { WsEvent } from "../../../shared/ws-events";
 import { EPHEMERAL_WS_EVENT_TYPES } from "../../../shared/ws-events";
@@ -54,12 +65,130 @@ const LIVE_REACTION_MS = 2200;
 const EPHEMERAL_DC_LABEL = "facetext-ephemeral";
 const QUICK_LIVE_REACTIONS = ["❤", "😂", "🔥", "👍"] as const;
 
+type PendingMediaUpload = {
+  kind: MediaKind;
+  fileName: string;
+  status: "uploading" | "sending";
+};
+
+const MEDIA_ACCEPT: Record<MediaKind, string> = {
+  photo: "image/jpeg,image/png,image/webp,image/gif",
+  video: "video/mp4,video/webm,video/quicktime",
+  voice: "audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/wav,audio/webm",
+};
+
+function inferMediaKind(file: File): MediaKind | null {
+  const t = file.type.toLowerCase();
+  if (t.startsWith("image/")) return "photo";
+  if (t.startsWith("video/")) return "video";
+  if (t.startsWith("audio/")) return "voice";
+  const name = file.name.toLowerCase();
+  if (/\.(jpg|jpeg|png|webp|gif|heic|heif)$/.test(name)) return "photo";
+  if (/\.(mp4|webm|mov|m4v)$/.test(name)) return "video";
+  if (/\.(mp3|m4a|aac|ogg|wav|weba)$/.test(name)) return "voice";
+  return null;
+}
+
+function mediaKindLabel(kind: MediaKind): string {
+  if (kind === "photo") return "Photo";
+  if (kind === "video") return "Video";
+  return "Voice note";
+}
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
 
 function isEphemeralType(type: unknown): type is (typeof EPHEMERAL_WS_EVENT_TYPES)[number] {
   return typeof type === "string" && (EPHEMERAL_WS_EVENT_TYPES as readonly string[]).includes(type);
+}
+
+function MediaView({ mediaId, label }: { mediaId: string; label: string }) {
+  const [state, setState] = useState<
+    | { status: "loading" }
+    | { status: "error"; message: string }
+    | { status: "ready"; url: string; kind: "photo" | "video" | "voice"; filename: string; contentType: string }
+  >({ status: "loading" });
+  const urlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ status: "loading" });
+    void (async () => {
+      try {
+        const res = await fetchMediaBlob(mediaId);
+        if (cancelled) return;
+        const url = URL.createObjectURL(res.blob);
+        urlRef.current = url;
+        const ct = (res.contentType || res.blob.type || "").toLowerCase();
+        const kind: "photo" | "video" | "voice" = ct.startsWith("image/")
+          ? "photo"
+          : ct.startsWith("video/")
+            ? "video"
+            : ct.startsWith("audio/")
+              ? "voice"
+              : "photo";
+        setState({ status: "ready", url, kind, filename: res.filename, contentType: ct });
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof ApiClientError ? err.message : "Could not load media.";
+        setState({ status: "error", message: msg });
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (urlRef.current) {
+        URL.revokeObjectURL(urlRef.current);
+        urlRef.current = null;
+      }
+    };
+  }, [mediaId]);
+
+  function onDownload() {
+    if (state.status !== "ready") return;
+    const a = document.createElement("a");
+    a.href = state.url;
+    a.download = state.filename || `media-${mediaId}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  if (state.status === "loading") {
+    return <div className="media-attachment media-loading" aria-label={`Loading ${label}`}>Loading media…</div>;
+  }
+  if (state.status === "error") {
+    return (
+      <div className="media-attachment media-error" role="alert">
+        <p className="media-error-text">{state.message}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`media-attachment media-kind-${state.kind}`}>
+      {state.kind === "photo" && (
+        <img className="media-image" src={state.url} alt={label} loading="lazy" />
+      )}
+      {state.kind === "video" && (
+        <video className="media-video" src={state.url} controls playsInline preload="metadata" />
+      )}
+      {state.kind === "voice" && (
+        <audio className="media-audio" src={state.url} controls preload="metadata" />
+      )}
+      <div className="media-actions">
+        <button type="button" className="message-reply-action media-download-button" onClick={onDownload} aria-label={`Download ${label}`}>
+          Download
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function initials(label: string): string {
@@ -109,9 +238,14 @@ export function ThreadScreen({
   const [sending, setSending] = useState(false);
   const [replyToId, setReplyToId] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThreadTheme>(() => loadThreadTheme(conversation.id));
+  const [mediaUpload, setMediaUpload] = useState<PendingMediaUpload | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const voiceInputRef = useRef<HTMLInputElement | null>(null);
   const shouldStickToBottomRef = useRef(true);
 
   // --- Live (1:1 video-only) state ---
@@ -374,6 +508,8 @@ export function ThreadScreen({
     setMessages([]);
     setNextCursor(null);
     setLoadError(null);
+    setMediaUpload(null);
+    setMediaError(null);
     shouldStickToBottomRef.current = true;
 
     let cancelled = false;
@@ -444,6 +580,69 @@ export function ThreadScreen({
       setLoadError(errorMessage(err));
     } finally {
       setLoadingOlder(false);
+    }
+  }
+
+  async function handleMediaPick(kind: MediaKind, e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow re-picking the same file
+    if (!file) return;
+    if (mediaUpload || sending) return;
+
+    const inferred = inferMediaKind(file);
+    const actualKind = inferred ?? kind;
+    if (kind === "photo" && actualKind !== "photo") {
+      setMediaError("Please choose an image file.");
+      return;
+    }
+    if (kind === "video" && actualKind !== "video") {
+      setMediaError("Please choose a video file.");
+      return;
+    }
+    if (kind === "voice" && actualKind !== "voice") {
+      setMediaError("Please choose an audio file.");
+      return;
+    }
+
+    const max = MEDIA_MAX_BYTES[kind];
+    if (file.size <= 0) {
+      setMediaError("File is empty.");
+      return;
+    }
+    if (file.size > max) {
+      setMediaError(`${mediaKindLabel(kind)} is too large (${formatBytes(file.size)}). Max ${formatBytes(max)}.`);
+      return;
+    }
+
+    const mimeType = file.type || (kind === "photo" ? "image/jpeg" : kind === "video" ? "video/mp4" : "audio/mpeg");
+    setMediaError(null);
+    setSendError(null);
+    setMediaUpload({ kind, fileName: file.name || kind, status: "uploading" });
+    try {
+      const intent = await createMediaIntent({
+        kind,
+        mimeType,
+        sizeBytes: file.size,
+        conversationId: conversation.id,
+      });
+      await uploadMediaToUrl(intent.upload, file);
+      setMediaUpload({ kind, fileName: file.name || kind, status: "sending" });
+      await completeMediaUpload(intent.media.id);
+      const msg = await sendMessage({
+        conversationId: conversation.id,
+        clientMessageId: crypto.randomUUID(),
+        body: null,
+        mediaId: intent.media.id,
+        replyToMessageId: replyToId,
+      });
+      setMessages((prev) => mergeMessages(prev, [msg]));
+      setReplyToId(null);
+      shouldStickToBottomRef.current = true;
+      requestAnimationFrame(() => endRef.current?.scrollIntoView({ block: "end" }));
+    } catch (err) {
+      setMediaError(errorMessage(err));
+    } finally {
+      setMediaUpload(null);
     }
   }
 
@@ -1119,7 +1318,17 @@ export function ThreadScreen({
                       </p>
                     </div>
                   )}
-                  <p className="message-body">{msg.body?.trim() || "(media)"}</p>
+                  {msg.mediaId && (
+                    <MediaView
+                      mediaId={msg.mediaId}
+                      label={msg.body?.trim() || "Media attachment"}
+                    />
+                  )}
+                  {msg.body?.trim() ? (
+                    <p className="message-body">{msg.body.trim()}</p>
+                  ) : !msg.mediaId ? (
+                    <p className="message-body">(media)</p>
+                  ) : null}
                   <div className="message-meta">
                     <span className="message-time">{formatMessageTime(msg.createdAt)}</span>
                     <button
@@ -1173,6 +1382,69 @@ export function ThreadScreen({
           )}
 
           {sendError && <p className="field-error" role="alert">{sendError}</p>}
+          {mediaError && <p className="field-error" role="alert">{mediaError}</p>}
+          {mediaUpload && (
+            <p className="home-muted media-upload-status" aria-live="polite">
+              {mediaUpload.status === "uploading" ? "Uploading" : "Sending"} {mediaKindLabel(mediaUpload.kind).toLowerCase()}…
+            </p>
+          )}
+
+          <div className="composer-attach-row" aria-label="Attach media">
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept={MEDIA_ACCEPT.photo}
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => void handleMediaPick("photo", e)}
+            />
+            <input
+              ref={videoInputRef}
+              type="file"
+              accept={MEDIA_ACCEPT.video}
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => void handleMediaPick("video", e)}
+            />
+            <input
+              ref={voiceInputRef}
+              type="file"
+              accept={MEDIA_ACCEPT.voice}
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => void handleMediaPick("voice", e)}
+            />
+            <button
+              type="button"
+              className="secondary-button composer-attach-button"
+              onClick={() => photoInputRef.current?.click()}
+              disabled={Boolean(mediaUpload) || sending}
+              aria-label="Attach photo"
+            >
+              Photo
+            </button>
+            <button
+              type="button"
+              className="secondary-button composer-attach-button"
+              onClick={() => videoInputRef.current?.click()}
+              disabled={Boolean(mediaUpload) || sending}
+              aria-label="Attach video"
+            >
+              Video
+            </button>
+            <button
+              type="button"
+              className="secondary-button composer-attach-button"
+              onClick={() => voiceInputRef.current?.click()}
+              disabled={Boolean(mediaUpload) || sending}
+              aria-label="Attach voice note"
+            >
+              Voice note
+            </button>
+          </div>
 
           <div className="composer-row">
             <label className="sr-only" htmlFor={`composer-${conversation.id}`}>Message</label>
@@ -1191,12 +1463,12 @@ export function ThreadScreen({
               type="button"
               className="primary-button composer-send"
               onClick={() => void handleSend()}
-              disabled={sending || !draft.trim()}
+              disabled={sending || !draft.trim() || Boolean(mediaUpload)}
             >
               {sending ? "Sending..." : "Send"}
             </button>
           </div>
-          <p className="home-muted composer-hint">Enter to send, Shift+Enter for a new line.</p>
+          <p className="home-muted composer-hint">Enter to send, Shift+Enter for a new line. Attach sends the file as a message.</p>
         </div>
 
         {inLive && (

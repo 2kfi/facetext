@@ -1544,3 +1544,84 @@
     width: 100%;
   }
 }
+
+/* Ticket 20: media attachments */
+.composer-attach-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.composer-attach-button {
+  min-height: 34px;
+  padding: 6px 10px;
+  font-size: var(--font-size-xs);
+}
+
+.media-upload-status {
+  margin: 0;
+  font-size: var(--font-size-xs);
+}
+
+.media-attachment {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.media-loading,
+.media-error-text {
+  margin: 0;
+  font-size: var(--font-size-xs);
+}
+
+.media-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.message-bubble.own .media-error {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.media-image {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.media-video {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 10px;
+  background: #000;
+}
+
+.media-audio {
+  display: block;
+  width: min(100%, 320px);
+  max-width: 100%;
+}
+
+.media-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.media-download-button {
+  opacity: 0.9;
+  min-height: 28px;
+  padding: 2px 0;
+}
+
+.media-download-button:hover,
+.media-download-button:focus-visible {
+  opacity: 1;
+}
