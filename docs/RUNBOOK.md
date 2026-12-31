@@ -16,7 +16,7 @@
 - `DB_PATH` for SQLite dev; Postgres adapter exists (use `TEST_POSTGRES_URL` in tests).
 
 ## Known gaps / blockers (honest)
-- Android app is source-complete for scaffolded features but **not compile-verified here** (machine has only JDK 25, no Android SDK). Real WebRTC media transport on Android needs WebRTC SDK + camera capturer gradle deps and runtime validation.
+- Android: the debug APK is assembled by GitHub Actions with JDK 17 and Android API 35. Emulator interaction, camera capture, and a real WebRTC call still require runtime/device verification.
 - Group live calls: server WS live-session registry enforces cap 6 and relays signals; web UI currently implements 1:1 live flow (mesh group UI not finished). Needs 2+ real clients + reachable TURN for network proof.
 - Real two-device/browser TURN end-to-end proof not run in this environment.
 - Push notifications, E2E encryption, SFU, iOS are out of scope.
