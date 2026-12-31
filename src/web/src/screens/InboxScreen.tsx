@@ -371,8 +371,8 @@ export function InboxScreen({ user, onSignOut }: Props) {
       <div className={`inbox-shell ${mobilePane === "detail" ? "mobile-detail" : "mobile-list"}`}>
         <section className="inbox-pane inbox-list-pane" aria-label="Inbox">
           <div className="pane-header">
-            <h1 className="pane-title">Inbox</h1>
-            <p className="home-muted">Notes and conversations.</p>
+            <h1 className="pane-title">Messages</h1>
+            <p className="home-muted">Direct messages</p>
           </div>
 
           <div className="notes-section" aria-labelledby="notes-title">
