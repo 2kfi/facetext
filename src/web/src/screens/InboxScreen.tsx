@@ -14,6 +14,7 @@ import {
   setAuthToken,
 } from "../api/client";
 import { WsClient, isPresenceUpdate, type WsStatus } from "../api/ws";
+import { ThreadScreen } from "./ThreadScreen";
 
 type Props = {
   user: UserDTO;
@@ -315,6 +316,16 @@ export function InboxScreen({ user, onSignOut }: Props) {
     void startDmWith(first);
   }
 
+  function handleConversationRead(conversationId: string, lastReadAt: string) {
+    setRows((prev) =>
+      prev.map((r) =>
+        r.conversation.id === conversationId && r.myMember
+          ? { ...r, myMember: { ...r.myMember, lastReadAt } }
+          : r,
+      ),
+    );
+  }
+
   function rowLabel(row: Row): string {
     return labelFor(row, row.otherUserId ? profiles[row.otherUserId] : undefined);
   }
@@ -554,73 +565,29 @@ export function InboxScreen({ user, onSignOut }: Props) {
         </section>
 
         <section className="inbox-pane inbox-detail-pane" aria-label="Conversation">
-          <div className="detail-header">
-            {mobilePane === "detail" && (
-              <button
-                type="button"
-                className="secondary-button back-button"
-                onClick={() => setMobilePane("list")}
-              >
-                Back
-              </button>
-            )}
-            <div>
-              <h2 className="pane-title detail-title">
-                {selected ? rowLabel(selected) : "Select a conversation"}
-              </h2>
-              <p className="home-muted">
-                {selected
-                  ? selected.conversation.kind === "group"
-                    ? "Group conversation"
-                    : selected.otherUserId && profiles[selected.otherUserId]
-                      ? `@${profiles[selected.otherUserId].username}`
-                      : "Direct message"
-                  : "Pick a conversation from the inbox."}
-              </p>
-            </div>
-          </div>
-
           {selected ? (
-            <div className="detail-body">
-              <div className="detail-card">
-                <div className="detail-row">
-                  <UserAvatar
-                    user={selected.otherUserId ? profiles[selected.otherUserId] : undefined}
-                    label={rowLabel(selected)}
-                    large
-                  />
-                  <div>
-                    <p className="detail-name">{rowLabel(selected)}</p>
-                    <p className="home-muted">
-                      {selected.otherUserId && profiles[selected.otherUserId]
-                        ? `@${profiles[selected.otherUserId].username}`
-                        : `Conversation ID: ${selected.conversation.id}`}
-                    </p>
-                  </div>
-                </div>
-                <dl className="meta-list detail-meta">
-                  <div>
-                    <dt>Last activity</dt>
-                    <dd>{selected.conversation.lastMessageAt ? new Date(selected.conversation.lastMessageAt).toLocaleString() : "No messages yet"}</dd>
-                  </div>
-                  <div>
-                    <dt>Read marker</dt>
-                    <dd>{selected.myMember?.lastReadAt ? new Date(selected.myMember.lastReadAt).toLocaleString() : "Not read yet"}</dd>
-                  </div>
-                  <div>
-                    <dt>Members loaded</dt>
-                    <dd>{selected.members.length || "Not loaded (outside fetch limit)"}</dd>
-                  </div>
-                </dl>
-                <p className="notice">
-                  Thread view and composer are Ticket 13. This pane confirms selection and loaded conversation data.
-                </p>
-              </div>
-            </div>
+            <ThreadScreen
+              key={selected.conversation.id}
+              me={me}
+              conversation={selected.conversation}
+              members={selected.members}
+              otherUser={selected.otherUserId ? profiles[selected.otherUserId] : undefined}
+              label={rowLabel(selected)}
+              onBack={() => setMobilePane("list")}
+              onConversationRead={handleConversationRead}
+            />
           ) : (
-            <div className="detail-empty">
-              <p className="home-muted">No conversation selected.</p>
-            </div>
+            <>
+              <div className="detail-header">
+                <div>
+                  <h2 className="pane-title detail-title">Select a conversation</h2>
+                  <p className="home-muted">Pick a conversation from the inbox.</p>
+                </div>
+              </div>
+              <div className="detail-empty">
+                <p className="home-muted">No conversation selected.</p>
+              </div>
+            </>
           )}
         </section>
       </div>

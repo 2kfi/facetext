@@ -5,10 +5,13 @@ import type {
   ConversationDTO,
   CreateConversationRequest,
   CreateNoteRequest,
+  CursorPage,
   LoginRequest,
   MeResponse,
   MemberDTO,
+  MessageDTO,
   NoteDTO,
+  SendMessageRequest,
   SignupRequest,
   UpdateMeRequest,
 } from "../../../shared/api";
@@ -152,4 +155,34 @@ export function createNote(input: CreateNoteRequest): Promise<{ note: NoteDTO }>
 
 export function deleteNote(noteId: string): Promise<void> {
   return request<void>(`/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" });
+}
+
+export function listMessages(
+  conversationId: string,
+  params: { cursor?: string; limit?: number } = {},
+): Promise<CursorPage<MessageDTO>> {
+  const q = new URLSearchParams();
+  if (params.cursor) q.set("cursor", params.cursor);
+  if (params.limit !== undefined) q.set("limit", String(params.limit));
+  const suffix = q.size > 0 ? `?${q.toString()}` : "";
+  return request<CursorPage<MessageDTO>>(
+    `/conversations/${encodeURIComponent(conversationId)}/messages${suffix}`,
+  );
+}
+
+export function sendMessage(input: SendMessageRequest): Promise<MessageDTO> {
+  return request<MessageDTO>("/messages", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function markConversationRead(
+  conversationId: string,
+  body: { lastReadAt?: string } = {},
+): Promise<{ member: MemberDTO }> {
+  return request<{ member: MemberDTO }>(
+    `/conversations/${encodeURIComponent(conversationId)}/read`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
 }
