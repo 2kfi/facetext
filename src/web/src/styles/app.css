@@ -1028,6 +1028,17 @@
   border-bottom-left-radius: 6px;
 }
 
+.message-bubble.draft-ghost {
+  border-style: dashed;
+  border-color: var(--thread-border);
+  background: color-mix(in srgb, var(--thread-other-bg) 72%, transparent);
+  opacity: 0.88;
+}
+
+.draft-ghost-label {
+  font-style: italic;
+}
+
 .message-sender {
   margin: 0 0 4px;
   font-size: var(--font-size-xs);
@@ -1423,12 +1434,46 @@
 .live-composer {
   position: relative;
   z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px 14px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.live-reaction-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.live-reaction-button {
+  border: 0;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  border-radius: 999px;
+  min-width: 36px;
+  min-height: 32px;
+  padding: 4px 8px;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.live-reaction-button:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.live-reaction-button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.live-composer-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 10px;
   align-items: end;
-  padding: 10px 14px 14px;
-  background: rgba(0, 0, 0, 0.55);
 }
 
 .live-composer-input {
@@ -1444,6 +1489,40 @@
   min-width: 84px;
 }
 
+.live-message-draft {
+  opacity: 0.82;
+  font-style: italic;
+}
+
+.live-draft-tag {
+  opacity: 0.8;
+  font-size: 11px;
+}
+
+.live-reaction-bursts {
+  position: absolute;
+  right: 18px;
+  bottom: 120px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.live-reaction-burst {
+  font-size: 24px;
+  line-height: 1;
+  animation: live-burst-float 2.2s ease-out forwards;
+  filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.35));
+}
+
+@keyframes live-burst-float {
+  0% { transform: translateY(8px) scale(0.9); opacity: 0; }
+  15% { opacity: 1; }
+  100% { transform: translateY(-42px) scale(1.15); opacity: 0; }
+}
+
 @media (max-width: 960px) {
   .thread-live-action {
     margin-left: 0;
@@ -1457,7 +1536,7 @@
     right: 10px;
   }
 
-  .live-composer {
+  .live-composer-row {
     grid-template-columns: 1fr;
   }
 

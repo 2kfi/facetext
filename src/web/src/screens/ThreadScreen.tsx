@@ -3,6 +3,7 @@ import type { ConversationDTO, MemberDTO, MessageDTO, UserDTO } from "../../../s
 import { ApiClientError, getRtcConfig, listMessages, markConversationRead, sendMessage } from "../api/client";
 import type { WsClient } from "../api/ws";
 import type { WsEvent } from "../../../shared/ws-events";
+import { EPHEMERAL_WS_EVENT_TYPES } from "../../../shared/ws-events";
 import {
   THREAD_THEMES,
   formatMessageTime,
@@ -32,6 +33,34 @@ type IncomingInvite = {
   sessionId: string;
   fromUserId: string;
 };
+
+type PeerDraft = {
+  senderId: string;
+  text: string;
+  seq: number;
+  updatedAt: number;
+};
+
+type LiveReactionBurst = {
+  id: string;
+  senderId: string;
+  reaction: string;
+  createdAt: number;
+};
+
+const DRAFT_THROTTLE_MS = 120;
+const DRAFT_TTL_MS = 4000;
+const LIVE_REACTION_MS = 2200;
+const EPHEMERAL_DC_LABEL = "facetext-ephemeral";
+const QUICK_LIVE_REACTIONS = ["❤", "😂", "🔥", "👍"] as const;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null;
+}
+
+function isEphemeralType(type: unknown): type is (typeof EPHEMERAL_WS_EVENT_TYPES)[number] {
+  return typeof type === "string" && (EPHEMERAL_WS_EVENT_TYPES as readonly string[]).includes(type);
+}
 
 function initials(label: string): string {
   const parts = label.trim().split(/\s+/).filter(Boolean);
@@ -101,9 +130,217 @@ export function ThreadScreen({
   const offererRef = useRef(false);
   const iceRestartingRef = useRef(false);
 
+  // --- Ephemeral drafts + live reactions (Ticket 15, never persisted/logged) ---
+  const [peerDrafts, setPeerDrafts] = useState<Record<string, PeerDraft>>({});
+  const [liveReactions, setLiveReactions] = useState<LiveReactionBurst[]>([]);
+  const dcRef = useRef<RTCDataChannel | null>(null);
+  const localDraftSeqRef = useRef(0);
+  const draftThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastDraftSentRef = useRef<string | null>(null);
+  const peerDraftSeqRef = useRef<Record<string, number>>({});
+  const peerDraftTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
   function setPhase(next: LivePhase) {
     livePhaseRef.current = next;
     setLivePhase(next);
+  }
+
+  function clearDraftThrottle() {
+    if (draftThrottleRef.current) {
+      clearTimeout(draftThrottleRef.current);
+      draftThrottleRef.current = null;
+    }
+  }
+
+  function clearPeerDraftTimer(senderId: string) {
+    const t = peerDraftTimersRef.current[senderId];
+    if (t) clearTimeout(t);
+    delete peerDraftTimersRef.current[senderId];
+  }
+
+  function clearAllPeerDrafts() {
+    for (const t of Object.values(peerDraftTimersRef.current)) clearTimeout(t);
+    peerDraftTimersRef.current = {};
+    peerDraftSeqRef.current = {};
+    setPeerDrafts({});
+  }
+
+  function removePeerDraft(senderId: string) {
+    clearPeerDraftTimer(senderId);
+    setPeerDrafts((prev) => {
+      if (!(senderId in prev)) return prev;
+      const next = { ...prev };
+      delete next[senderId];
+      return next;
+    });
+  }
+
+  function upsertPeerDraft(senderId: string, seq: number, text: string) {
+    const lastSeq = peerDraftSeqRef.current[senderId] ?? -1;
+    if (seq <= lastSeq) return; // stale/out-of-order
+    peerDraftSeqRef.current[senderId] = seq;
+    setPeerDrafts((prev) => ({ ...prev, [senderId]: { senderId, seq, text, updatedAt: Date.now() } }));
+    clearPeerDraftTimer(senderId);
+    peerDraftTimersRef.current[senderId] = setTimeout(() => {
+      // expire locally after TTL without update
+      setPeerDrafts((prev) => {
+        const cur = prev[senderId];
+        if (!cur || cur.seq !== seq) return prev;
+        const next = { ...prev };
+        delete next[senderId];
+        return next;
+      });
+      delete peerDraftTimersRef.current[senderId];
+    }, DRAFT_TTL_MS);
+  }
+
+  function emitLiveReactionBurst(senderId: string, reaction: string) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const burst: LiveReactionBurst = { id, senderId, reaction, createdAt: Date.now() };
+    setLiveReactions((prev) => [...prev.slice(-12), burst]);
+    setTimeout(() => {
+      setLiveReactions((prev) => prev.filter((r) => r.id !== id));
+    }, LIVE_REACTION_MS);
+  }
+
+  function canSendEphemeral(): boolean {
+    const phase = livePhaseRef.current;
+    return Boolean(sessionIdRef.current) && phase !== "idle" && phase !== "incoming";
+  }
+
+  function sendEphemeral(event: Record<string, unknown>): boolean {
+    const sid = sessionIdRef.current;
+    if (!sid || !canSendEphemeral()) return false;
+    // Primary: DataChannel when open.
+    const dc = dcRef.current;
+    if (dc && dc.readyState === "open") {
+      try {
+        dc.send(JSON.stringify(event));
+        return true;
+      } catch {
+        // fall through to WS fallback
+      }
+    }
+    // Fallback: WS relay only during active session.
+    try {
+      ws.send(event as unknown as WsEvent);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function sendDraftClear(reason: "sent" | "deleted" | "disconnected" | "session-ended") {
+    clearDraftThrottle();
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    if (lastDraftSentRef.current === null && reason !== "session-ended" && reason !== "disconnected") {
+      // nothing was sent as a draft; skip noise
+      return;
+    }
+    lastDraftSentRef.current = null;
+    // Allow best-effort clear during teardown/disconnect even if phase is flipping.
+    const phase = livePhaseRef.current;
+    const canSend = phase !== "idle" && phase !== "incoming";
+    if (!canSend && reason !== "session-ended" && reason !== "disconnected") return;
+    const event = {
+      type: "draft:clear",
+      conversationId: conversation.id,
+      sessionId: sid,
+      senderId: me.id,
+      reason,
+    };
+    const dc = dcRef.current;
+    if (dc && dc.readyState === "open") {
+      try { dc.send(JSON.stringify(event)); return; } catch { /* fall through */ }
+    }
+    try { ws.send(event as unknown as WsEvent); } catch { /* best effort */ }
+  }
+
+  function scheduleDraftUpdate(text: string) {
+    if (!canSendEphemeral()) return;
+    clearDraftThrottle();
+    draftThrottleRef.current = setTimeout(() => {
+      draftThrottleRef.current = null;
+      if (!canSendEphemeral()) return;
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      const current = text;
+      // If emptied before flush, clear instead.
+      if (!current.trim()) {
+        sendDraftClear("deleted");
+        return;
+      }
+      const nextSeq = localDraftSeqRef.current + 1;
+      localDraftSeqRef.current = nextSeq;
+      lastDraftSentRef.current = current;
+      sendEphemeral({
+        type: "draft:update",
+        conversationId: conversation.id,
+        sessionId: sid,
+        senderId: me.id,
+        seq: nextSeq,
+        text: current,
+      });
+    }, DRAFT_THROTTLE_MS);
+  }
+
+  function handleLocalDraftChange(next: string) {
+    setDraft(next);
+    if (!canSendEphemeral()) return;
+    if (!next.trim()) {
+      // Empty composer: clear any pending/previous draft.
+      sendDraftClear("deleted");
+      return;
+    }
+    scheduleDraftUpdate(next);
+  }
+
+  function handleIncomingEphemeral(event: unknown) {
+    if (!isRecord(event) || !isEphemeralType(event.type)) return;
+    const type = event.type;
+    if (event.conversationId !== conversation.id) return;
+    const sid = sessionIdRef.current;
+    if (!sid || event.sessionId !== sid) return;
+    const senderId = typeof event.senderId === "string" ? event.senderId : null;
+    if (!senderId || senderId === me.id) return;
+
+    if (type === "draft:update") {
+      if (typeof event.seq !== "number" || typeof event.text !== "string") return;
+      upsertPeerDraft(senderId, event.seq, event.text);
+      return;
+    }
+    if (type === "draft:clear") {
+      removePeerDraft(senderId);
+      return;
+    }
+    if (type === "reaction:live") {
+      if (typeof event.reaction !== "string") return;
+      emitLiveReactionBurst(senderId, event.reaction);
+    }
+  }
+
+  function attachDataChannel(channel: RTCDataChannel) {
+    // Replace any previous channel.
+    if (dcRef.current && dcRef.current !== channel) {
+      try { dcRef.current.close(); } catch { /* ignore */ }
+    }
+    dcRef.current = channel;
+    channel.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return;
+      try {
+        const parsed: unknown = JSON.parse(ev.data);
+        handleIncomingEphemeral(parsed);
+      } catch {
+        // ignore malformed ephemeral payload
+      }
+    };
+    channel.onclose = () => {
+      if (dcRef.current === channel) dcRef.current = null;
+    };
+    channel.onerror = () => {
+      if (dcRef.current === channel) dcRef.current = null;
+    };
   }
 
   const memberNames = useMemo(() => {
@@ -121,6 +358,11 @@ export function ThreadScreen({
     for (const m of messages) map.set(m.id, m);
     return map;
   }, [messages]);
+
+  const peerDraftList = useMemo(
+    () => Object.values(peerDrafts).sort((a, b) => a.senderId.localeCompare(b.senderId)),
+    [peerDrafts],
+  );
 
   const replyTarget = replyToId ? messageById.get(replyToId) ?? null : null;
 
@@ -169,7 +411,7 @@ export function ThreadScreen({
     if (shouldStickToBottomRef.current) {
       endRef.current?.scrollIntoView({ block: "end" });
     }
-  }, [messages, loading]);
+  }, [messages, loading, peerDraftList.length]);
 
   // Keep local preview attached when the video element mounts/changes.
   useEffect(() => {
@@ -208,6 +450,10 @@ export function ThreadScreen({
   async function handleSend() {
     const body = draft.trim();
     if (!body || sending) return;
+    // Ephemeral: sending clears the ghost draft for peers (durable message takes over).
+    if (livePhaseRef.current !== "idle" && sessionIdRef.current) {
+      sendDraftClear("sent");
+    }
     setSending(true);
     setSendError(null);
     const clientMessageId = crypto.randomUUID();
@@ -263,11 +509,28 @@ export function ThreadScreen({
       pc.ontrack = null;
       pc.oniceconnectionstatechange = null;
       pc.onconnectionstatechange = null;
+      pc.ondatachannel = null;
       try { pc.close(); } catch { /* ignore */ }
     }
     pcRef.current = null;
+    const dc = dcRef.current;
+    if (dc) {
+      dc.onmessage = null;
+      dc.onclose = null;
+      dc.onerror = null;
+      try { dc.close(); } catch { /* ignore */ }
+    }
+    dcRef.current = null;
     pendingIceRef.current = [];
     iceRestartingRef.current = false;
+  }
+
+  function resetEphemeralState() {
+    clearDraftThrottle();
+    lastDraftSentRef.current = null;
+    localDraftSeqRef.current = 0;
+    clearAllPeerDrafts();
+    setLiveReactions([]);
   }
 
   function cleanupLive(resetPhase: boolean) {
@@ -278,12 +541,15 @@ export function ThreadScreen({
     offererRef.current = false;
     setHasRemoteVideo(false);
     setIncomingInvite(null);
+    resetEphemeralState();
     if (resetPhase) setPhase("idle");
   }
 
   function endLiveSession(reason: "ended-by-user" | "declined" | "cancelled" | "error") {
     const sid = sessionIdRef.current;
     const peer = peerIdRef.current ?? peerUserId;
+    // Ephemeral: clear own ghost draft before teardown (never persisted/logged).
+    sendDraftClear("session-ended");
     // Send live:end when we have an active/known session (best-effort).
     if (sid && (livePhaseRef.current !== "idle" || reason !== "ended-by-user")) {
       try {
@@ -350,6 +616,17 @@ export function ThreadScreen({
     peerIdRef.current = peerId;
     sessionIdRef.current = sessionId;
     offererRef.current = isOfferer;
+
+    // Ephemeral transport: DataChannel primary, WS relay fallback (Ticket 15).
+    pc.ondatachannel = (ev) => {
+      if (ev.channel.label === EPHEMERAL_DC_LABEL) {
+        attachDataChannel(ev.channel);
+      }
+    };
+    if (isOfferer) {
+      const dc = pc.createDataChannel(EPHEMERAL_DC_LABEL, { ordered: true });
+      attachDataChannel(dc);
+    }
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate || !sessionIdRef.current || !peerIdRef.current) return;
@@ -436,6 +713,7 @@ export function ThreadScreen({
     peerIdRef.current = peerUserId;
     offererRef.current = true;
     setIncomingInvite(null);
+    resetEphemeralState();
     setPhase("outgoing");
     try {
       ws.send({
@@ -456,6 +734,7 @@ export function ThreadScreen({
     if (!inv) return;
     if (livePhaseRef.current !== "incoming") return;
     setLiveError(null);
+    resetEphemeralState();
     setPhase("connecting");
     try {
       const stream = await startLocalVideo();
@@ -509,6 +788,12 @@ export function ThreadScreen({
   // Handle incoming WS events for live/signaling in this conversation.
   useEffect(() => {
     function onEvent(event: WsEvent) {
+      // Ephemeral events (drafts/reactions): never persisted/logged.
+      if (event.type === "draft:update" || event.type === "draft:clear" || event.type === "reaction:live") {
+        handleIncomingEphemeral(event);
+        return;
+      }
+
       // Live invite for this conversation.
       if (event.type === "live:invite") {
         if (event.conversationId !== conversation.id) return;
@@ -676,9 +961,23 @@ export function ThreadScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversation.id, me.id, ws]);
 
+  // Best-effort draft clear on WS disconnect while live.
+  useEffect(() => {
+    const off = ws.onStatus((status) => {
+      if ((status === "closed" || status === "error") && livePhaseRef.current !== "idle" && sessionIdRef.current) {
+        sendDraftClear("disconnected");
+      }
+    });
+    return off;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ws, conversation.id]);
+
   // Cleanup on unmount / conversation switch.
   useEffect(() => {
     return () => {
+      if (sessionIdRef.current) {
+        sendDraftClear("session-ended");
+      }
       const sid = sessionIdRef.current;
       if (sid) {
         try {
@@ -836,6 +1135,20 @@ export function ThreadScreen({
               </div>
             );
           })}
+          {peerDraftList.map((d) => {
+            const senderName = memberNames.get(d.senderId) ?? "Member";
+            return (
+              <div key={`draft-${d.senderId}`} className="message-row other">
+                <div className="message-bubble other draft-ghost" aria-label={`${senderName} is typing`}>
+                  {conversation.kind === "group" && <p className="message-sender">{senderName}</p>}
+                  <p className="message-body">{d.text}</p>
+                  <div className="message-meta">
+                    <span className="message-time draft-ghost-label">typing…</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
           <div ref={endRef} />
         </div>
 
@@ -868,7 +1181,7 @@ export function ThreadScreen({
               ref={composerRef}
               className="field-input composer-input"
               value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              onChange={(e) => handleLocalDraftChange(e.target.value)}
               onKeyDown={onComposerKeyDown}
               placeholder="Message..."
               rows={1}
@@ -950,28 +1263,75 @@ export function ThreadScreen({
                   </div>
                 );
               })}
+              {peerDraftList.map((d) => {
+                const senderName = memberNames.get(d.senderId) ?? "Member";
+                return (
+                  <div key={`live-draft-${d.senderId}`} className="live-message other live-message-draft">
+                    <span className="live-message-sender">{senderName}:</span>{" "}
+                    <span className="live-message-body">{d.text}</span>
+                    <span className="live-draft-tag"> typing…</span>
+                  </div>
+                );
+              })}
             </div>
+
+            {liveReactions.length > 0 && (
+              <div className="live-reaction-bursts" aria-hidden="true">
+                {liveReactions.map((r) => (
+                  <span key={r.id} className="live-reaction-burst">
+                    {r.reaction}
+                  </span>
+                ))}
+              </div>
+            )}
 
             <div className="live-composer">
               <label className="sr-only" htmlFor={`live-composer-${conversation.id}`}>Message</label>
-              <textarea
-                id={`live-composer-${conversation.id}`}
-                className="field-input live-composer-input"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={onComposerKeyDown}
-                placeholder="Message..."
-                rows={1}
-                maxLength={4000}
-              />
-              <button
-                type="button"
-                className="primary-button live-send-button"
-                onClick={() => void handleSend()}
-                disabled={sending || !draft.trim()}
-              >
-                {sending ? "Sending..." : "Send"}
-              </button>
+              <div className="live-reaction-bar" aria-label="Live reactions">
+                {QUICK_LIVE_REACTIONS.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className="live-reaction-button"
+                    onClick={() => {
+                      if (livePhaseRef.current === "idle" || !sessionIdRef.current) return;
+                      const nonce = crypto.randomUUID();
+                      emitLiveReactionBurst(me.id, r);
+                      sendEphemeral({
+                        type: "reaction:live",
+                        conversationId: conversation.id,
+                        sessionId: sessionIdRef.current,
+                        senderId: me.id,
+                        reaction: r,
+                        nonce,
+                      });
+                    }}
+                    aria-label={`Send ${r} reaction`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+              <div className="live-composer-row">
+                <textarea
+                  id={`live-composer-${conversation.id}`}
+                  className="field-input live-composer-input"
+                  value={draft}
+                  onChange={(e) => handleLocalDraftChange(e.target.value)}
+                  onKeyDown={onComposerKeyDown}
+                  placeholder="Message..."
+                  rows={1}
+                  maxLength={4000}
+                />
+                <button
+                  type="button"
+                  className="primary-button live-send-button"
+                  onClick={() => void handleSend()}
+                  disabled={sending || !draft.trim()}
+                >
+                  {sending ? "Sending..." : "Send"}
+                </button>
+              </div>
             </div>
           </div>
         )}
