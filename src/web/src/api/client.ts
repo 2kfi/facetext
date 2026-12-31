@@ -22,9 +22,19 @@ import type { ReactionDTO } from "../../../shared/api";
 // For split dev (Vite on :5173, API on :3000) set VITE_API_BASE_URL explicitly.
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
-// Memory-only token: avoids localStorage. Refresh loses bearer-token sessions unless
-// the server also sets an httpOnly session cookie (credentials included). See report.
-let authToken: string | null = null;
+// Persist token so refresh keeps the session (minimal durable fix). Cleared on sign-out.
+const AUTH_TOKEN_KEY = "facetext.authToken";
+
+function readStoredAuthToken(): string | null {
+  try {
+    const v = localStorage.getItem(AUTH_TOKEN_KEY);
+    return v && v.trim() ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+let authToken: string | null = readStoredAuthToken();
 
 export function getAuthToken(): string | null {
   return authToken;
@@ -32,6 +42,12 @@ export function getAuthToken(): string | null {
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
+  try {
+    if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch {
+    // localStorage unavailable; token remains in-memory for this tab.
+  }
 }
 
 export class ApiClientError extends Error {
@@ -68,18 +84,30 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const text = await res.text();
-  const data: unknown = text ? JSON.parse(text) : null;
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
 
   if (!res.ok) {
     if (isErrorEnvelope(data)) {
       throw new ApiClientError(res.status, data);
     }
+    const fallbackMessage = text && text.trim() ? text.trim().slice(0, 200) : `Request failed (${res.status})`;
     throw new ApiClientError(res.status, {
       code: "http_error",
-      message: `Request failed (${res.status})`,
+      message: fallbackMessage,
     });
   }
 
+  if (data === null) {
+    // Non-JSON success body (unexpected) — treat as empty.
+    return undefined as T;
+  }
   return data as T;
 }
 
@@ -95,6 +123,25 @@ export function login(input: LoginRequest): Promise<AuthResponse> {
     method: "POST",
     body: JSON.stringify(input),
   });
+}
+
+export async function logout(): Promise<void> {
+  // Best-effort server logout; caller clears local token regardless.
+  await request<void>("/auth/logout", { method: "POST" });
+}
+
+export async function bootstrapPresence(): Promise<Record<string, Record<string, "online" | "offline">>> {
+  // Best-effort bootstrap. If endpoint is absent (404) or unavailable, ignore and
+  // rely on WS presence snapshot/updates when connected.
+  try {
+    const res = await request<{ presence?: Record<string, Record<string, "online" | "offline">> }>("/presence");
+    if (res && typeof res === "object" && (res as { presence?: unknown }).presence && typeof (res as { presence?: unknown }).presence === "object") {
+      return (res as { presence: Record<string, Record<string, "online" | "offline">> }).presence;
+    }
+  } catch {
+    // graceful: no presence endpoint or not reachable
+  }
+  return {};
 }
 
 export function getMe(): Promise<MeResponse> {

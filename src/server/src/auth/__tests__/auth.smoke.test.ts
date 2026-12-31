@@ -103,16 +103,20 @@ test("auth smoke: signup -> login -> /me -> PATCH /me -> wrong password rejected
     assert.equal(me.json.user.id, signup.json.user.id);
     assert.equal(me.json.user.avatarUrl, null);
 
-    // PATCH /me (avatar reference field)
-    const patch = await req(s.base, "PATCH", "/me", { avatarMediaId: "media_123" }, token2);
+    // PATCH /me (avatar reference field) - invalid/non-owned id is rejected
+    const badPatch = await req(s.base, "PATCH", "/me", { avatarMediaId: "media_123" }, token2);
+    assert.equal(badPatch.status, 400);
+
+    // PATCH /me clear avatar (null) succeeds
+    const patch = await req(s.base, "PATCH", "/me", { avatarMediaId: null }, token2);
     assert.equal(patch.status, 200);
-    assert.equal(patch.json.user.avatarUrl, "media_123");
+    assert.equal(patch.json.user.avatarUrl, null);
     assert.equal(patch.json.user.id, signup.json.user.id);
 
     // GET /me reflects patch
     const me2 = await req(s.base, "GET", "/me", undefined, token2);
     assert.equal(me2.status, 200);
-    assert.equal(me2.json.user.avatarUrl, "media_123");
+    assert.equal(me2.json.user.avatarUrl, null);
 
     // wrong password rejected
     const bad = await req(s.base, "POST", "/auth/login", { username: "alice", password: "wrong-password" });

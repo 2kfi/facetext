@@ -39,4 +39,6 @@ export interface StorageAdapter {
   readPrefix?(storageKey: string, maxBytes: number): Promise<Uint8Array | null>;
   /** Local-only: open a readable stream for authorized download. */
   openReadStream?(storageKey: string): Promise<import("node:stream").Readable | null>;
+  /** Local-only: stream an upload to storage with a hard byte cap. Returns bytes written. */
+  putStream?(storageKey: string, body: import("node:stream").Readable, contentType: string, maxBytes: number): Promise<number>;
 }

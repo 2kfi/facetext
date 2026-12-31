@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Opaque auth token storage backed by EncryptedSharedPreferences.
@@ -12,15 +15,19 @@ import androidx.security.crypto.MasterKey
  */
 class TokenStore(context: Context) {
     private val prefs: SharedPreferences = createPrefs(context.applicationContext)
+    private val _tokenFlow = MutableStateFlow(prefs.getString(KEY_TOKEN, null))
+    val tokenFlow: StateFlow<String?> = _tokenFlow.asStateFlow()
 
-    fun getToken(): String? = prefs.getString(KEY_TOKEN, null)
+    fun getToken(): String? = _tokenFlow.value
 
     fun setToken(token: String) {
         prefs.edit().putString(KEY_TOKEN, token).apply()
+        _tokenFlow.value = token
     }
 
     fun clear() {
         prefs.edit().remove(KEY_TOKEN).apply()
+        _tokenFlow.value = null
     }
 
     private companion object {

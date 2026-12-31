@@ -18,10 +18,19 @@ object ApiClient {
     fun okHttp(tokenStore: TokenStore): OkHttpClient =
         OkHttpClient.Builder()
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
+                val original = chain.request()
+                val req = original.newBuilder()
                     .header("Accept", "application/json")
-                tokenStore.getToken()?.let { req.header("Authorization", "Bearer $it") }
-                chain.proceed(req.build())
+                val token = tokenStore.getToken()
+                if (token != null) req.header("Authorization", "Bearer $token")
+                val res = chain.proceed(req.build())
+                val path = original.url.encodedPath
+                val isAuthCall = path.endsWith("/auth/login") || path.endsWith("/auth/signup")
+                if (res.code == 401 && token != null && !isAuthCall) {
+                    // Authenticated request rejected: clear stale token so UI can recover to login.
+                    tokenStore.clear()
+                }
+                res
             }
             .build()
 

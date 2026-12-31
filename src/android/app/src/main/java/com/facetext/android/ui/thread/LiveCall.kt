@@ -45,6 +45,8 @@ data class LiveCallUiState(
 interface LiveCallTransport {
     /** Bind UI surfaces; implementation owns attach/detach. No audio track creation. */
     fun bind(localRenderer: Any?, remoteRenderer: Any?)
+    fun setIceCandidateHandler(handler: ((candidate: String, sdpMid: String?, sdpMLineIndex: Int?) -> Unit)?) {}
+    fun setRemoteVideoTrackHandler(handler: ((track: Any?) -> Unit)?) {}
     suspend fun startLocalVideoCapture()
     suspend fun createOffer(rtcConfig: RtcConfig): String
     suspend fun acceptOffer(rtcConfig: RtcConfig, remoteSdp: String): String

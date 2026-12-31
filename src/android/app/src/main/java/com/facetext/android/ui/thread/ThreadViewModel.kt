@@ -19,10 +19,12 @@ import com.facetext.android.data.thread.ThreadThemeStore
 import com.facetext.android.data.auth.TokenStore
 import com.facetext.android.data.model.DraftClearEvent
 import com.facetext.android.data.model.DraftUpdateEvent
+import com.facetext.android.data.model.IceCandidateSignal
 import com.facetext.android.data.model.LiveAcceptEvent
 import com.facetext.android.data.model.LiveDeclineEvent
 import com.facetext.android.data.model.LiveEndEvent
 import com.facetext.android.data.model.LiveInviteEvent
+import com.facetext.android.data.model.MessageCreatedEvent
 import com.facetext.android.data.model.PresenceState
 import com.facetext.android.data.model.PresenceUpdateEvent
 import com.facetext.android.data.model.ReactionLiveEvent
@@ -95,12 +97,13 @@ class ThreadViewModel(
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
     private val wsClient = WsClient(tokenStore)
     private val transport: LiveCallTransport = NoopLiveCallTransport() // seam: real WebRTC SDK not added
+    private val transportReady: Boolean = transport !is NoopLiveCallTransport
 
     private val _state = MutableStateFlow(
         ThreadUiState(
             myUserId = myUserId,
             theme = themeStore.get(meta.conversationId),
-            live = LiveCallUiState(peerUserId = meta.peerUserId),
+            live = LiveCallUiState(peerUserId = meta.peerUserId, transportReady = transportReady),
         )
     )
     val state: StateFlow<ThreadUiState> = _state.asStateFlow()
@@ -111,7 +114,30 @@ class ThreadViewModel(
     private val peerDraftSeq = mutableMapOf<String, Long>()
     private val peerDraftExpiryJobs = mutableMapOf<String, Job>()
 
+    // WS reconnect state (confined to viewModelScope/main dispatcher).
+    private var wsReconnectJob: Job? = null
+    private var wsReconnectAttempt = 0
+    private var wsEverConnected = false
+    private var wsNeedsResync = false
+    private var wsClosed = false
+
     init {
+        transport.setIceCandidateHandler { candidate, sdpMid, sdpMLineIndex ->
+            val live = _state.value.live
+            val sid = live.sessionId ?: return@setIceCandidateHandler
+            val to = live.peerUserId ?: return@setIceCandidateHandler
+            viewModelScope.launch {
+                sendWs(
+                    SignalIceEvent(
+                        conversationId = meta.conversationId,
+                        sessionId = sid,
+                        fromUserId = myUserId,
+                        toUserId = to,
+                        candidate = IceCandidateSignal(candidate = candidate, sdpMid = sdpMid, sdpMLineIndex = sdpMLineIndex),
+                    )
+                )
+            }
+        }
         refresh()
         markRead()
         connectWs()
@@ -179,12 +205,30 @@ class ThreadViewModel(
         _state.update { it.copy(theme = theme) }
     }
 
+    private data class PendingSend(val clientMessageId: String, val body: String, val replyToId: String?)
+    private var pendingSend: PendingSend? = null
+
+    private data class PendingMediaSend(
+        val uri: String,
+        val sizeBytes: Long,
+        val mimeType: String,
+        val clientMessageId: String,
+        val completedMediaId: String? = null,
+        val replyToId: String? = null,
+    )
+    private var pendingMediaSend: PendingMediaSend? = null
+
     fun send() {
         val s = _state.value
         val body = s.draft.trim()
         if (body.isEmpty() || s.sending) return
-        val clientMessageId = UUID.randomUUID().toString()
         val replyToId = s.replyTo?.id
+        val pending = pendingSend
+        val clientMessageId = if (pending != null && pending.body == body && pending.replyToId == replyToId) {
+            pending.clientMessageId
+        } else {
+            UUID.randomUUID().toString().also { pendingSend = PendingSend(it, body, replyToId) }
+        }
         if (s.live.phase != LivePhase.IDLE && s.live.sessionId != null) sendDraftClear("sent")
         _state.update { it.copy(sending = true, sendError = null) }
         viewModelScope.launch {
@@ -198,6 +242,7 @@ class ThreadViewModel(
                         replyToMessageId = replyToId,
                     )
                 )
+                pendingSend = null
                 _state.update { cur ->
                     val merged = dedupeById(cur.messages + created)
                     cur.copy(
@@ -232,32 +277,57 @@ class ThreadViewModel(
     fun sendMedia(picked: PickedMedia) {
         val s = _state.value
         if (s.sending || s.uploading) return
-        val clientMessageId = UUID.randomUUID().toString()
         val replyToId = s.replyTo?.id
+        val keyUri = picked.uri.toString()
+        val existing = pendingMediaSend
+        val pending = if (
+            existing != null &&
+            existing.uri == keyUri &&
+            existing.sizeBytes == picked.sizeBytes &&
+            existing.mimeType == picked.mimeType &&
+            existing.replyToId == replyToId
+        ) {
+            existing
+        } else {
+            PendingMediaSend(
+                uri = keyUri,
+                sizeBytes = picked.sizeBytes,
+                mimeType = picked.mimeType,
+                clientMessageId = UUID.randomUUID().toString(),
+                replyToId = replyToId,
+            ).also { pendingMediaSend = it }
+        }
+        val clientMessageId = pending.clientMessageId
         _state.update { it.copy(uploading = true, uploadError = null, sendError = null) }
         viewModelScope.launch {
             try {
-                val intent = api.createMediaIntent(
-                    CreateMediaIntentRequest(
-                        kind = picked.kind,
-                        mimeType = picked.mimeType,
-                        sizeBytes = picked.sizeBytes,
-                        conversationId = meta.conversationId,
+                val mediaId = pending.completedMediaId ?: run {
+                    val intent = api.createMediaIntent(
+                        CreateMediaIntentRequest(
+                            kind = picked.kind,
+                            mimeType = picked.mimeType,
+                            sizeBytes = picked.sizeBytes,
+                            conversationId = meta.conversationId,
+                        )
                     )
-                )
-                withContext(Dispatchers.IO) {
-                    mediaClient.upload(intent.upload.url, intent.upload.headers, picked.mimeType, picked.uri, picked.sizeBytes)
+                    withContext(Dispatchers.IO) {
+                        mediaClient.upload(intent.upload.url, intent.upload.headers, picked.mimeType, picked.uri, picked.sizeBytes)
+                    }
+                    val completed = api.completeMedia(intent.media.id)
+                    completed.media.id.also { id ->
+                        pendingMediaSend = pending.copy(completedMediaId = id)
+                    }
                 }
-                val completed = api.completeMedia(intent.media.id)
                 val created = api.sendMessage(
                     SendMessageRequest(
                         conversationId = meta.conversationId,
                         clientMessageId = clientMessageId,
                         body = null,
-                        mediaId = completed.media.id,
+                        mediaId = mediaId,
                         replyToMessageId = replyToId,
                     )
                 )
+                pendingMediaSend = null
                 _state.update { cur ->
                     cur.copy(
                         uploading = false,
@@ -387,21 +457,29 @@ class ThreadViewModel(
         val peer = meta.peerUserId ?: return
         val live = _state.value.live
         if (live.phase != LivePhase.IDLE || !live.peerPresent) return
+        if (!transportReady) {
+            _state.update { it.copy(live = it.live.copy(error = "Video calls unavailable (WebRTC transport not installed).")) }
+            return
+        }
         val sessionId = UUID.randomUUID().toString()
         _state.update { it.copy(live = it.live.copy(phase = LivePhase.OUTGOING, sessionId = sessionId, peerUserId = peer, error = null)) }
         sendWs(LiveInviteEvent(conversationId = meta.conversationId, sessionId = sessionId, fromUserId = myUserId, toUserIds = listOf(peer)))
-        // Media transport seam: real capture/offer requires WebRTC SDK (not added).
-        _state.update { it.copy(live = it.live.copy(error = "Video transport needs WebRTC SDK (protocol wired).")) }
     }
 
     fun acceptLiveCall() {
         val live = _state.value.live
         val sessionId = live.sessionId ?: return
         if (live.phase != LivePhase.INCOMING) return
+        if (!transportReady) {
+            _state.update { it.copy(live = it.live.copy(error = "Video calls unavailable (WebRTC transport not installed).")) }
+            // Decline so peer is not left hanging.
+            sendWs(LiveDeclineEvent(conversationId = meta.conversationId, sessionId = sessionId, fromUserId = myUserId, reason = "busy"))
+            cleanupLive(resetPhase = true)
+            return
+        }
         _state.update { it.copy(live = it.live.copy(phase = LivePhase.CONNECTING, error = null)) }
         sendWs(LiveAcceptEvent(conversationId = meta.conversationId, sessionId = sessionId, fromUserId = myUserId))
-        // Media transport seam: real capture/answer requires WebRTC SDK (not added).
-        _state.update { it.copy(live = it.live.copy(error = "Video transport needs WebRTC SDK (protocol wired).")) }
+        // Real capture/answer requires a wired transport implementation.
     }
 
     fun declineLiveCall() {
@@ -431,14 +509,63 @@ class ThreadViewModel(
     }
 
     private fun connectWs() {
+        if (wsClosed) return
         wsClient.connect(object : WsClient.Listener {
-            override fun onMessage(text: String) {
-                handleWsMessage(text)
+            override fun onOpen() {
+                viewModelScope.launch { onWsOpen() }
             }
+
+            override fun onMessage(text: String) {
+                // Confine mutable WS state to main dispatcher.
+                viewModelScope.launch { handleWsMessage(text) }
+            }
+
+            override fun onClosed() {
+                viewModelScope.launch { onWsClosed() }
+            }
+
             override fun onFailure(t: Throwable) {
-                // Best-effort: presence/live features degrade; thread remains usable.
+                viewModelScope.launch { onWsFailure() }
             }
         })
+    }
+
+    private fun onWsOpen() {
+        val needsResync = wsNeedsResync
+        wsEverConnected = true
+        wsNeedsResync = false
+        wsReconnectAttempt = 0
+        wsReconnectJob?.cancel()
+        wsReconnectJob = null
+        if (needsResync) {
+            // Resync after (re)connect to avoid missing events during disconnect.
+            refresh()
+            markRead()
+        }
+    }
+
+    private fun onWsClosed() {
+        if (wsClosed) return
+        wsNeedsResync = true
+        scheduleWsReconnect()
+    }
+
+    private fun onWsFailure() {
+        if (wsClosed) return
+        wsNeedsResync = true
+        scheduleWsReconnect()
+        // Keep UI usable; refresh once as a best-effort resync signal.
+        if (wsEverConnected) refresh()
+    }
+
+    private fun scheduleWsReconnect() {
+        if (wsClosed || wsReconnectJob?.isActive == true) return
+        val delayMs = (1000L * (1L shl wsReconnectAttempt.coerceAtMost(4))).coerceAtMost(16_000L)
+        wsReconnectAttempt++
+        wsReconnectJob = viewModelScope.launch {
+            delay(delayMs)
+            if (!wsClosed) connectWs()
+        }
     }
 
     private fun handleWsMessage(raw: String) {
@@ -459,8 +586,13 @@ class ThreadViewModel(
                 WsEventTypes.LIVE_INVITE -> {
                     val ev = decodeWsEvent<LiveInviteEvent>(json, raw)
                     if (ev.conversationId != meta.conversationId) return
-                    if (_state.value.live.phase != LivePhase.IDLE) {
-                        if (ev.sessionId != _state.value.live.sessionId) {
+                    val live = _state.value.live
+                    if (!transportReady) {
+                        sendWs(LiveDeclineEvent(conversationId = ev.conversationId, sessionId = ev.sessionId, fromUserId = myUserId, reason = "busy"))
+                        return
+                    }
+                    if (live.phase != LivePhase.IDLE) {
+                        if (ev.sessionId != live.sessionId) {
                             sendWs(LiveDeclineEvent(conversationId = ev.conversationId, sessionId = ev.sessionId, fromUserId = myUserId, reason = "busy"))
                         }
                         return
@@ -514,7 +646,24 @@ class ThreadViewModel(
                     if (ev.sessionId != sid) return
                     appendLocalReaction(ev.senderId, ev.reaction)
                 }
-                else -> Unit // presence/message events for other flows ignored here
+                WsEventTypes.MESSAGE_CREATED -> {
+                    val ev = decodeWsEvent<MessageCreatedEvent>(json, raw)
+                    val msg = ev.message
+                    if (msg.conversationId != meta.conversationId) return
+                    val dto = MessageDTO(
+                        id = msg.id,
+                        conversationId = msg.conversationId,
+                        senderId = msg.senderId,
+                        clientMessageId = msg.clientMessageId,
+                        body = msg.text,
+                        mediaId = msg.mediaId,
+                        replyToMessageId = msg.replyToMessageId,
+                        createdAt = msg.createdAt,
+                    )
+                    _state.update { cur -> cur.copy(messages = dedupeById(cur.messages + dto)) }
+                    if (msg.senderId != myUserId) markRead()
+                }
+                else -> Unit // other events ignored
             }
         } catch (_: Exception) {
             // Malformed/unexpected frame; ignore (never log payload).
@@ -621,7 +770,7 @@ class ThreadViewModel(
         lastDraftSent = null
         localDraftSeq = 0
         clearAllPeerDrafts()
-        transport.close() // no-op in scaffold; real transport would stop camera+PC.
+        runCatching { transport.close() } // no-op in scaffold; real transport would stop camera+PC.
         _state.update { s ->
             s.copy(
                 live = s.live.copy(
@@ -630,7 +779,7 @@ class ThreadViewModel(
                     hasRemoteVideo = false,
                     hasLocalVideo = false,
                     reactions = emptyList(),
-                    transportReady = false,
+                    transportReady = transportReady,
                 )
             )
         }
@@ -655,6 +804,9 @@ class ThreadViewModel(
     }
 
     override fun onCleared() {
+        wsClosed = true
+        wsReconnectJob?.cancel()
+        wsReconnectJob = null
         if (_state.value.live.phase != LivePhase.IDLE) {
             // Best-effort end; avoids stranding peer.
             val sid = _state.value.live.sessionId

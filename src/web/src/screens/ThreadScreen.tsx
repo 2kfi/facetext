@@ -253,6 +253,7 @@ export function ThreadScreen({
   const [reactionsByMessageId, setReactionsByMessageId] = useState<Record<string, ReactionDTO[]>>({});
   const [reactionMenuMessageId, setReactionMenuMessageId] = useState<string | null>(null);
   const [reactionBusy, setReactionBusy] = useState<Record<string, boolean>>({});
+  const [wsStatus, setWsStatus] = useState<string>("idle");
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressFiredRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -292,6 +293,7 @@ export function ThreadScreen({
   const lastDraftSentRef = useRef<string | null>(null);
   const peerDraftSeqRef = useRef<Record<string, number>>({});
   const peerDraftTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const seenReactionNoncesRef = useRef<Map<string, number>>(new Map());
 
   function setPhase(next: LivePhase) {
     livePhaseRef.current = next;
@@ -533,6 +535,20 @@ export function ThreadScreen({
     }
     if (type === "reaction:live") {
       if (typeof event.reaction !== "string") return;
+      const nonce = typeof (event as { nonce?: unknown }).nonce === "string" ? (event as { nonce: string }).nonce : "";
+      if (nonce) {
+        const key = `${String(event.sessionId)}|${senderId}|${nonce}`;
+        const now = Date.now();
+        const seen = seenReactionNoncesRef.current;
+        if (seen.size > 200) {
+          for (const [k, ts] of seen) {
+            if (now - ts > 10_000) seen.delete(k);
+          }
+        }
+        const prev = seen.get(key);
+        if (prev && now - prev < 10_000) return; // duplicate (DC+WS)
+        seen.set(key, now);
+      }
       emitLiveReactionBurst(senderId, event.reaction);
     }
   }
@@ -1203,6 +1219,35 @@ export function ThreadScreen({
         return;
       }
 
+      // Real-time durable message created.
+      if (event.type === "message:created") {
+        if (event.conversationId !== conversation.id) return;
+        const m = event.message;
+        const msg: MessageDTO = {
+          id: m.id,
+          conversationId: m.conversationId,
+          senderId: m.senderId,
+          clientMessageId: m.clientMessageId,
+          body: m.text ?? null,
+          mediaId: m.mediaId ?? null,
+          replyToMessageId: m.replyToMessageId ?? null,
+          createdAt: m.createdAt,
+        };
+        setMessages((prev) => mergeMessages(prev, [msg]));
+        // Mark read best-effort for incoming messages in the active thread.
+        if (m.senderId !== me.id) {
+          void markConversationRead(conversation.id, { lastReadAt: msg.createdAt })
+            .then((res) => onConversationRead(conversation.id, res.member.lastReadAt ?? msg.createdAt))
+            .catch(() => { /* best-effort */ });
+        } else {
+          onConversationRead(conversation.id, msg.createdAt);
+        }
+        if (shouldStickToBottomRef.current) {
+          requestAnimationFrame(() => endRef.current?.scrollIntoView({ block: "end" }));
+        }
+        return;
+      }
+
       // Live invite for this conversation.
       if (event.type === "live:invite") {
         if (event.conversationId !== conversation.id) return;
@@ -1394,13 +1439,39 @@ export function ThreadScreen({
   // Best-effort draft clear on WS disconnect while live.
   useEffect(() => {
     const off = ws.onStatus((status) => {
-      if ((status === "closed" || status === "error") && livePhaseRef.current !== "idle" && sessionIdRef.current) {
+      if ((status === "closed" || status === "error" || status === "reconnecting") && livePhaseRef.current !== "idle" && sessionIdRef.current) {
         sendDraftClear("disconnected");
       }
     });
     return off;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws, conversation.id]);
+
+  useEffect(() => {
+    return ws.onStatus((s) => setWsStatus(s));
+  }, [ws]);
+
+  // Resync after WS reconnect (missed message:created events while disconnected).
+  useEffect(() => {
+    const off = ws.onReconnect(() => {
+      void (async () => {
+        try {
+          const page = await listMessages(conversation.id, { limit: 50 });
+          setMessages((prev) => mergeMessages(prev, normalizeMessagePage(page.items)));
+          setNextCursor((prev) => prev ?? page.nextCursor);
+        } catch {
+          // best-effort resync
+        }
+        try {
+          const res = await markConversationRead(conversation.id, {});
+          onConversationRead(conversation.id, res.member.lastReadAt ?? new Date().toISOString());
+        } catch {
+          // best-effort
+        }
+      })();
+    });
+    return off;
+  }, [ws, conversation.id, onConversationRead]);
 
   // Cleanup on unmount / conversation switch.
   useEffect(() => {
@@ -1493,10 +1564,22 @@ export function ThreadScreen({
           <p className="home-muted thread-meta-text">
             {/* Presence is intentionally not fabricated (no live presence source wired here). */}
             {conversation.kind === "group" ? `${Math.max(members.length, 1)} members` : "Messages"}
+            {wsStatus === "reconnecting" ? " · Reconnecting…" : wsStatus === "error" ? " · Connection issue" : ""}
           </p>
         </div>
 
-        <div className="thread-messages" ref={listRef} aria-label="Messages" aria-live="polite">
+        <div
+          className="thread-messages"
+          ref={listRef}
+          aria-label="Messages"
+          aria-live="polite"
+          onScroll={() => {
+            const el = listRef.current;
+            if (!el) return;
+            const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            shouldStickToBottomRef.current = distanceFromBottom < 80;
+          }}
+        >
           {nextCursor && (
             <div className="thread-load-older">
               <button

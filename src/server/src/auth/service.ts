@@ -2,6 +2,7 @@ import type { Db } from "../db/types.ts";
 import type { UserRow } from "../db/models.ts";
 import type { UserDTO, ErrorEnvelope } from "../../../shared/api.ts";
 import { createUser, findUserById, findUserByUsername, updateUserProfile } from "../db/repos/users.ts";
+import { findMediaAssetById } from "../db/repos/media.ts";
 import { createSession, findActiveSessionByTokenHash, revokeSession } from "../db/repos/sessions.ts";
 import { hashPassword, verifyPassword } from "./password.ts";
 import { generateToken, hashToken, sessionExpiry } from "./token.ts";
@@ -9,7 +10,7 @@ import type { AuthResponse, LoginRequest, MeResponse, SignupRequest, UpdateMeReq
 
 export type ServiceResult<T> = { ok: true; value: T } | { ok: false; status: number; error: ErrorEnvelope };
 
-const USERNAME_RE = /^[a-zA-Z0-9_]{3,32}$/;
+const USERNAME_RE = /^[a-z0-9_]{3,32}$/;
 const MIN_PASSWORD_LEN = 8;
 const MAX_PASSWORD_LEN = 128;
 const MAX_DISPLAY_NAME_LEN = 64;
@@ -30,7 +31,8 @@ function err(status: number, code: string, message: string, fieldErrors?: Record
 }
 
 function normalizeUsername(u: string): string {
-  return u.trim();
+  // Canonicalize for case-insensitive uniqueness/lookups; validation runs on normalized value.
+  return u.trim().toLowerCase();
 }
 
 export function validateSignup(input: unknown): ServiceResult<SignupRequest> {
@@ -144,10 +146,29 @@ export async function getMe(db: Db, userId: string): Promise<ServiceResult<MeRes
   return { ok: true, value: { user: toUserDTO(user) } };
 }
 
+function isUuid(v: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
+}
+
 export async function patchMe(db: Db, userId: string, patch: UpdateMeRequest): Promise<ServiceResult<MeResponse>> {
   const repoPatch: { display_name?: string | null; avatar_media_id?: string | null } = {};
   if ("displayName" in patch) repoPatch.display_name = patch.displayName ?? null;
-  if ("avatarMediaId" in patch) repoPatch.avatar_media_id = patch.avatarMediaId ?? null;
+  if ("avatarMediaId" in patch) {
+    if (patch.avatarMediaId === null) {
+      repoPatch.avatar_media_id = null;
+    } else {
+      if (!isUuid(patch.avatarMediaId)) {
+        return err(400, "validation_error", "avatarMediaId must be a valid UUID.", { avatarMediaId: ["Must be a valid UUID."] });
+      }
+      const media = await findMediaAssetById(db, patch.avatarMediaId);
+      if (!media) return err(404, "not_found", "Media not found.");
+      if (media.owner_id !== userId) return err(403, "forbidden", "You do not own this media.");
+      if (media.status !== "ready") {
+        return err(400, "validation_error", "Avatar media is not ready.", { avatarMediaId: ["Media must be uploaded and ready."] });
+      }
+      repoPatch.avatar_media_id = patch.avatarMediaId;
+    }
+  }
   const updated = await updateUserProfile(db, userId, repoPatch);
   if (!updated) return err(404, "not_found", "User not found.");
   return { ok: true, value: { user: toUserDTO(updated) } };

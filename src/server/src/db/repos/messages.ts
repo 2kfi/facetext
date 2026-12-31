@@ -12,9 +12,23 @@ export interface CreateMessageInput {
   reply_to_message_id?: string | null;
 }
 
+export class NotConversationMemberError extends Error {
+  constructor() {
+    super("Sender is not a member of this conversation.");
+    this.name = "NotConversationMemberError";
+  }
+}
+
 export async function createMessageIdempotent(db: Db, input: CreateMessageInput): Promise<{ message: MessageRow; created: boolean }> {
   const existing = await findMessageByClientId(db, input.sender_id, input.client_message_id);
-  if (existing) return { message: existing, created: false };
+  if (existing) {
+    const member = await db.queryOne<{ user_id: string }>(
+      "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?",
+      [existing.conversation_id, input.sender_id],
+    );
+    if (!member) throw new NotConversationMemberError();
+    return { message: existing, created: false };
+  }
 
   const row: MessageRow = {
     id: newId(),
@@ -28,16 +42,30 @@ export async function createMessageIdempotent(db: Db, input: CreateMessageInput)
     created_at: nowIso(),
   };
 
-  // ON CONFLICT is portable (SQLite + Postgres). No RETURNING to stay portable.
+  // ON CONFLICT is portable (SQLite + Postgres). Membership is enforced at write time
+  // to close the check-then-send TOCTOU window.
   await db.run(
     `INSERT INTO messages (id, conversation_id, sender_id, client_message_id, kind, body, media_id, reply_to_message_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE EXISTS (
+       SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ?
+     )
      ON CONFLICT(sender_id, client_message_id) DO NOTHING`,
-    [row.id, row.conversation_id, row.sender_id, row.client_message_id, row.kind, row.body, row.media_id, row.reply_to_message_id, row.created_at],
+    [
+      row.id, row.conversation_id, row.sender_id, row.client_message_id, row.kind, row.body, row.media_id, row.reply_to_message_id, row.created_at,
+      row.conversation_id, row.sender_id,
+    ],
   );
 
   const stored = await findMessageByClientId(db, input.sender_id, input.client_message_id);
-  if (!stored) throw new Error("message insert failed");
+  if (!stored) {
+    const member = await db.queryOne<{ user_id: string }>(
+      "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?",
+      [row.conversation_id, row.sender_id],
+    );
+    if (!member) throw new NotConversationMemberError();
+    throw new Error("message insert failed");
+  }
   return { message: stored, created: stored.id === row.id };
 }
 

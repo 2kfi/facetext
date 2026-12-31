@@ -133,22 +133,34 @@ async function handleLocalUpload(req: IncomingMessage, res: ServerResponse, deps
 
   const cap = (MAX_MEDIA_BYTES as Record<string, number>)[media.kind] ?? 0;
   const max = Math.min(media.size_bytes, cap);
-  const body = await readRawBody(req, max);
-  if (!body.ok) return sendError(res, body.status, body.error);
+  if (max <= 0) return sendError(res, 400, { code: "invalid_upload", message: "Invalid upload size." });
 
-  // Require exact-ish size match to declared intent (cannot be larger; smaller is allowed until complete re-checks).
-  if (body.value.byteLength <= 0) {
+  let sizeBytes = 0;
+  try {
+    if (deps.storage.putStream) {
+      sizeBytes = await deps.storage.putStream(media.storage_key, req, media.mime_type, max);
+    } else {
+      const body = await readRawBody(req, max);
+      if (!body.ok) return sendError(res, body.status, body.error);
+      sizeBytes = body.value.byteLength;
+      if (sizeBytes > 0) await deps.storage.put(media.storage_key, body.value, media.mime_type);
+    }
+  } catch (e) {
+    if ((e as { code?: string })?.code === "BODY_TOO_LARGE") {
+      await markMediaAssetStatus(deps.db, media.id, "deleted");
+      return sendError(res, 413, { code: "body_too_large", message: "Upload exceeds allowed size." });
+    }
+    return sendError(res, 500, { code: "storage_error", message: "Failed to store upload." });
+  }
+
+  if (sizeBytes <= 0) {
+    await safeDeleteObject(deps.storage, media.storage_key);
     return sendError(res, 400, { code: "invalid_upload", message: "Empty upload." });
   }
-  if (body.value.byteLength > media.size_bytes) {
+  if (sizeBytes > media.size_bytes) {
     await markMediaAssetStatus(deps.db, media.id, "deleted");
+    await safeDeleteObject(deps.storage, media.storage_key);
     return sendError(res, 400, { code: "invalid_upload", message: "Uploaded object exceeds declared size." });
-  }
-
-  try {
-    await deps.storage.put(media.storage_key, body.value, media.mime_type);
-  } catch {
-    return sendError(res, 500, { code: "storage_error", message: "Failed to store upload." });
   }
 
   res.statusCode = 204;
@@ -173,9 +185,19 @@ async function readRawBody(
   return { ok: true, value: new Uint8Array(Buffer.concat(chunks)) };
 }
 
+async function safeDeleteObject(storage: StorageAdapter, storageKey: string): Promise<void> {
+  try {
+    await storage.delete(storageKey);
+  } catch {
+    // best-effort
+  }
+}
+
 function inferBaseUrl(req: IncomingMessage): string {
-  const proto = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim() || "http";
-  const host = req.headers.host ?? "localhost";
+  const rawProto = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim().toLowerCase() || "http";
+  const proto = rawProto === "https" || rawProto === "http" ? rawProto : "http";
+  const rawHost = (req.headers.host ?? "localhost").trim();
+  const host = /^(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/.test(rawHost) && !rawHost.includes("..") ? rawHost : "localhost";
   return `${proto}://${host}`;
 }
 

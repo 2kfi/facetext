@@ -51,6 +51,15 @@ fun LoginScreen(viewModel: LoginViewModel) {
             )
             Spacer(Modifier.height(24.dp))
 
+            if (state.restoringSession) {
+                Text(
+                    text = "Restoring session...",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                return@Column
+            }
+
             if (state.user != null) {
                 Text(
                     text = "Signed in as @${state.user?.username}",

@@ -3,6 +3,8 @@ import type { Duplex } from "node:stream";
 import type { Server as HttpServer } from "node:http";
 import type { Db } from "../db/types.ts";
 import { authenticateBearer } from "../auth/service.ts";
+import { getClientIp } from "../auth/http.ts";
+import { authIpLimiter } from "../auth/rate-limit.ts";
 import { findMember, listConversationsForUser, listMembers } from "../db/repos/conversations.ts";
 import { EPHEMERAL_WS_EVENT_TYPES } from "../../../shared/ws-events.ts";
 import type { WsEnvelope } from "../../../shared/ws-events.ts";
@@ -28,6 +30,8 @@ interface Conn {
   userId: string;
   decoder: WsFrameDecoder;
   closed: boolean;
+  /** Serializes frame processing per connection to avoid interleaved async handling. */
+  queue: Promise<void>;
 }
 
 export interface WsGatewayHandle {
@@ -99,13 +103,21 @@ export function attachWebSocketGateway(
       return;
     }
 
-    const token = getBearerTokenFromUpgrade(req);
-    if (!token) {
+    // Rate-limit before auth to limit brute force / unauthenticated upgrade DoS.
+    const ip = getClientIp(req);
+    const rl = authIpLimiter.check(`ws:ip:${ip}`);
+    if (!rl.ok) {
+      rejectUpgrade(socket, 429, "Too many requests.", { "Retry-After": String(rl.retryAfterSeconds) });
+      return;
+    }
+
+    const tokenInfo = getBearerTokenFromUpgrade(req);
+    if (!tokenInfo) {
       rejectUpgrade(socket, 401, "Missing or invalid credentials.");
       return;
     }
 
-    const auth = await authenticateBearer(db, `Bearer ${token}`);
+    const auth = await authenticateBearer(db, `Bearer ${tokenInfo.token}`);
     if (!auth.ok) {
       rejectUpgrade(socket, 401, "Unauthorized.");
       return;
@@ -118,9 +130,9 @@ export function attachWebSocketGateway(
       return;
     }
 
-    writeUpgrade(socket, computeAcceptKey(key));
+    writeUpgrade(socket, computeAcceptKey(key), tokenInfo.protocol);
 
-    const conn: Conn = { socket, userId, decoder: new WsFrameDecoder(), closed: false };
+    const conn: Conn = { socket, userId, decoder: new WsFrameDecoder(), closed: false, queue: Promise.resolve() };
     allConns.add(conn);
     let set = connsByUser.get(userId);
     if (!set) {
@@ -130,16 +142,17 @@ export function attachWebSocketGateway(
     const wasOffline = set.size === 0;
     set.add(conn);
 
-    socket.on("data", (chunk: Buffer) => {
-      void onData(conn, chunk).catch(() => safeCloseConn(conn, 1011, "error"));
-    });
+    const enqueue = (chunk: Buffer) => {
+      conn.queue = conn.queue
+        .then(() => onData(conn, chunk))
+        .catch(() => safeCloseConn(conn, 1011, "error"));
+    };
+    socket.on("data", enqueue);
     socket.on("close", () => { void onDisconnect(conn).catch(() => {}); });
     socket.on("end", () => { void onDisconnect(conn).catch(() => {}); });
     socket.on("error", () => { void onDisconnect(conn).catch(() => {}); });
 
-    if (head.length > 0) {
-      void onData(conn, head).catch(() => safeCloseConn(conn, 1011, "error"));
-    }
+    if (head.length > 0) enqueue(head);
 
     if (wasOffline) {
       await broadcastPresenceForUser(userId, "online");
@@ -380,9 +393,13 @@ export function attachWebSocketGateway(
     const member = await findMember(db, base.conversationId, conn.userId);
     if (!member) return sendWsError(conn, "forbidden", "Not a conversation member.");
 
-    const reason = readEndReason(event.reason);
     const sessionBefore = sessions.get(base.sessionId);
     const participantIds = sessionBefore ? [...sessionBefore.participants] : [];
+    // Client-initiated ends must not spoof server reasons (timeout/disconnected/error).
+    const reason: "cancelled" | "ended-by-user" =
+      sessionBefore?.state === "offered" && sessionBefore.hostUserId === conn.userId
+        ? "cancelled"
+        : "ended-by-user";
     const result = sessions.end({
       sessionId: base.sessionId,
       conversationId: base.conversationId,
@@ -692,24 +709,36 @@ export function attachWebSocketGateway(
   };
 }
 
-function getBearerTokenFromUpgrade(req: IncomingMessage): string | null {
-  // Query param token (browser WS API cannot set Authorization header).
-  try {
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-    const qp = url.searchParams.get("token");
-    if (qp && qp.trim()) {
-      const t = qp.trim();
-      if (t.length >= 20 && t.length <= 512) return t;
-    }
-  } catch {
-    // ignore
-  }
+function getBearerTokenFromUpgrade(req: IncomingMessage): { token: string; protocol?: string } | null {
+  // Prefer Authorization header / Sec-WebSocket-Protocol; query token is a browser fallback
+  // (browser WS API cannot set custom headers). Never log req.url or token values.
 
   const auth = req.headers.authorization;
   if (typeof auth === "string") {
     const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
     const token = m?.[1]?.trim();
-    if (token && token.length >= 20 && token.length <= 512) return token;
+    if (token && token.length >= 20 && token.length <= 512) return { token };
+  }
+
+  const protoHeader = req.headers["sec-websocket-protocol"];
+  if (typeof protoHeader === "string") {
+    const offers = protoHeader.split(",").map((s) => s.trim()).filter(Boolean);
+    for (const offer of offers) {
+      const m = /^(?:bearer|access_token)\.(.+)$/i.exec(offer);
+      const token = m?.[1]?.trim();
+      if (token && token.length >= 20 && token.length <= 512) return { token, protocol: offer };
+    }
+  }
+
+  try {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const qp = url.searchParams.get("token");
+    if (qp && qp.trim()) {
+      const t = qp.trim();
+      if (t.length >= 20 && t.length <= 512) return { token: t };
+    }
+  } catch {
+    // ignore
   }
   return null;
 }
@@ -756,19 +785,6 @@ function isValidIceCandidate(v: unknown): boolean {
   return true;
 }
 
-function readEndReason(v: unknown): "declined" | "cancelled" | "ended-by-user" | "disconnected" | "timeout" | "error" {
-  switch (v) {
-    case "declined":
-    case "cancelled":
-    case "ended-by-user":
-    case "disconnected":
-    case "timeout":
-    case "error":
-      return v;
-    default:
-      return "ended-by-user";
-  }
-}
 
 function mapLiveError(reason: string): string {
   switch (reason) {
