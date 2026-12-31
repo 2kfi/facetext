@@ -57,6 +57,7 @@ fun InboxScreen(
     api: FaceTextApi,
     mediaClient: MediaClient,
     themeStore: ThreadThemeStore,
+    tokenStore: com.facetext.android.data.auth.TokenStore,
     myUserId: String,
     onLogout: () -> Unit,
 ) {
@@ -64,17 +65,18 @@ fun InboxScreen(
     val selected = state.rows.firstOrNull { it.conversation.id == state.selectedConversationId }
 
     if (selected != null) {
-        val meta = remember(selected.conversation.id, selected.conversation.kind, selected.otherUser?.avatarUrl, selected.otherMember?.nicknameOverride, selected.otherUser?.username, selected.conversation.title) {
+        val meta = remember(selected.conversation.id, selected.conversation.kind, selected.otherUser?.avatarUrl, selected.otherMember?.nicknameOverride, selected.otherUser?.username, selected.conversation.title, selected.otherUser?.id) {
             ThreadMeta(
                 conversationId = selected.conversation.id,
                 kind = selected.conversation.kind,
                 label = rowLabel(selected),
                 avatarUrl = selected.otherUser?.avatarUrl,
+                peerUserId = selected.otherUser?.id,
             )
         }
         val threadVm: ThreadViewModel = viewModel(
             key = "thread-${selected.conversation.id}-$myUserId",
-            factory = ThreadViewModel.factory(api, mediaClient, themeStore, meta, myUserId),
+            factory = ThreadViewModel.factory(api, mediaClient, themeStore, meta, myUserId, tokenStore),
         )
         ThreadScreen(
             viewModel = threadVm,

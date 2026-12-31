@@ -89,4 +89,7 @@ interface FaceTextApi {
 
     @POST("media/{id}/complete")
     suspend fun completeMedia(@Path("id") mediaId: String): CompleteMediaResponse
+
+    @GET("rtc/config")
+    suspend fun rtcConfig(): com.facetext.android.data.model.RtcConfig
 }

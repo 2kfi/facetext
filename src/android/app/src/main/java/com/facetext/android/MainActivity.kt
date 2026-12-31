@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
                             api = api,
                             mediaClient = mediaClient,
                             themeStore = threadThemeStore,
+                            tokenStore = tokenStore,
                             myUserId = user.id,
                             onLogout = {
                                 wsClient.close()

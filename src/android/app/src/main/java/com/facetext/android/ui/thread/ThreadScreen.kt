@@ -125,8 +125,13 @@ fun ThreadScreen(
         ThreadHeader(
             meta = meta,
             theme = state.theme,
+            live = state.live,
             onBack = onBack,
             onThemeChange = viewModel::setTheme,
+            onStartLive = viewModel::startLiveCall,
+            onAcceptLive = viewModel::acceptLiveCall,
+            onDeclineLive = viewModel::declineLiveCall,
+            onEndLive = { viewModel.endLiveCall() },
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 
@@ -135,7 +140,15 @@ fun ThreadScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            when {
+            if (state.live.phase != LivePhase.IDLE) {
+                LiveOverlay(
+                    live = state.live,
+                    myUserId = state.myUserId,
+                    messages = state.messages,
+                    onSendReaction = { viewModel.sendLiveReaction() },
+                    onEnd = { viewModel.endLiveCall() },
+                )
+            } else when {
                 state.loading -> {
                     Text(
                         "Loading messages...",
@@ -238,8 +251,13 @@ fun ThreadScreen(
 private fun ThreadHeader(
     meta: ThreadMeta,
     theme: ThreadThemeId,
+    live: LiveCallUiState,
     onBack: () -> Unit,
     onThemeChange: (ThreadThemeId) -> Unit,
+    onStartLive: () -> Unit,
+    onAcceptLive: () -> Unit,
+    onDeclineLive: () -> Unit,
+    onEndLive: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -258,11 +276,37 @@ private fun ThreadHeader(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val status = when {
+                    meta.kind == ConversationKind.GROUP -> "Group"
+                    live.phase == LivePhase.LIVE -> "Live now"
+                    live.phase == LivePhase.CONNECTING || live.phase == LivePhase.OUTGOING -> "Connecting live..."
+                    live.phase == LivePhase.INCOMING -> "Incoming live call"
+                    live.peerPresent -> "Active now"
+                    else -> "Direct message"
+                }
                 Text(
-                    if (meta.kind == ConversationKind.GROUP) "Group" else "Direct message",
+                    status,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (live.peerPresent || live.phase != LivePhase.IDLE) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+            // Live button: DM only, shown when peer is present (or call already active).
+            if (meta.peerUserId != null && meta.kind == ConversationKind.DM) {
+                when (live.phase) {
+                    LivePhase.IDLE -> {
+                        TextButton(
+                            onClick = onStartLive,
+                            enabled = live.peerPresent,
+                        ) { Text("Live") }
+                    }
+                    LivePhase.INCOMING -> {
+                        TextButton(onClick = onAcceptLive) { Text("Join") }
+                        TextButton(onClick = onDeclineLive) { Text("Decline") }
+                    }
+                    LivePhase.OUTGOING, LivePhase.CONNECTING, LivePhase.LIVE -> {
+                        TextButton(onClick = onEndLive) { Text("End") }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -592,6 +636,142 @@ private fun saveMediaToDownloads(context: Context, cached: Pair<File, String>?) 
         }
     } catch (_: Exception) {
         Toast.makeText(context, "Could not save media.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun LiveOverlay(
+    live: LiveCallUiState,
+    myUserId: String,
+    messages: List<MessageDTO>,
+    onSendReaction: () -> Unit,
+    onEnd: () -> Unit,
+) {
+    // VIDEO-ONLY INVARIANT: this UI never requests/captures audio; real transport must
+    // attach video tracks only (no audio track/source). WebRTC SDK not added in this ticket.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        // Remote video surface placeholder (real SurfaceViewRenderer/EglRenderer when SDK wired).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF111111)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                when {
+                    live.hasRemoteVideo -> "Remote video"
+                    live.phase == LivePhase.OUTGOING -> "Calling…"
+                    live.phase == LivePhase.INCOMING -> "Incoming call…"
+                    live.phase == LivePhase.CONNECTING -> "Connecting…"
+                    else -> "Waiting for peer video"
+                } + "\n(WebRTC SDK required for media)",
+                color = Color(0xFFDDDDDD),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+
+        // Local PiP placeholder (camera capture must be video-only when SDK is wired).
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 20.dp, end = 20.dp)
+                .size(width = 96.dp, height = 140.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF2A2A2A)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                if (live.hasLocalVideo) "You" else "Camera\n(video only)",
+                color = Color(0xFFEEEEEE),
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+
+        // Floating messages + ephemeral drafts over video.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 72.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val recent = messages.takeLast(4)
+            recent.forEach { msg ->
+                val mine = msg.senderId == myUserId
+                val text = msg.body?.takeIf { it.isNotBlank() } ?: if (msg.mediaId != null) "Media" else ""
+                if (text.isNotBlank()) {
+                    Surface(
+                        color = if (mine) Color(0xCC2E7D5B) else Color(0xAA222222),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.align(if (mine) Alignment.End else Alignment.Start),
+                    ) {
+                        Text(
+                            text,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            // Ephemeral ghost drafts (never persisted/logged).
+            live.peerDrafts.forEach { d ->
+                Surface(
+                    color = Color(0x66FFFFFF),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(
+                        d.text,
+                        color = Color(0xFFEEEEEE),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Floating live reactions.
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            live.reactions.takeLast(4).forEach { r ->
+                Text(r.reaction, style = MaterialTheme.typography.headlineMedium)
+            }
+        }
+
+        // Controls.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (live.error != null) {
+                Text(
+                    live.error,
+                    color = Color(0xFFFFCCCB),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = onSendReaction) { Text("❤") }
+                Button(onClick = onEnd) { Text("End") }
+            }
+        }
     }
 }
 
