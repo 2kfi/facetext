@@ -6,6 +6,14 @@ FaceText is an Instagram-DM-inspired messenger (Web + Android + Node server) whe
 
 > v1 status: real server + web app + Android source/app build. Live signaling/TURN config is wired and verified with real WS clients; real multi-device media proof needs a reachable TURN host (see docs).
 
+## Preview
+
+| Web | Android |
+|---|---|
+| ![FaceText web UI](docs/screenshots/web.png) | ![FaceText Android](docs/screenshots/android.png) |
+
+> Screenshots are updated by CD on **non-prerelease** GitHub Releases (tags can be anything). Pre-releases do not update screenshots.
+
 ## What’s in v1
 
 - **Auth:** username/password, opaque bearer tokens (hashed server-side).

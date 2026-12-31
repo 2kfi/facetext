@@ -1,0 +1,111 @@
+name: CD Screenshots
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  capture-and-update:
+    # ONLY releases update the photos, not pre-releases
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.prerelease == false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install server deps
+        working-directory: src/server
+        run: npm install
+
+      - name: Install web deps
+        working-directory: src/web
+        run: npm ci
+
+      - name: Build web
+        working-directory: src/web
+        env:
+          VITE_API_BASE_URL: http://127.0.0.1:3195
+          VITE_WS_URL: ws://127.0.0.1:3195/ws
+        run: npm run build
+
+      - name: Start server + web and capture web screenshot
+        run: |
+          set -e
+          mkdir -p docs/screenshots
+          DB_PATH=/tmp/facetext-shot.sqlite PORT=3195 node --experimental-strip-types src/server/src/index.ts > /tmp/server.log 2>&1 & echo $! > /tmp/server.pid
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory src/web/dist > /tmp/web.log 2>&1 & echo $! > /tmp/web.pid
+          sleep 3
+          npx -y playwright@1.49.0 install --with-deps chromium
+          cat > /tmp/shot.mjs <<'MJS'
+          import { chromium } from 'playwright';
+          const browser = await chromium.launch();
+          const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+          await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
+          await page.screenshot({ path: 'docs/screenshots/web.png', fullPage: false });
+          await browser.close();
+          MJS
+          # playwright package may not be installed locally in repo; use npx context
+          npm exec --yes --package=playwright@1.49.0 -- node /tmp/shot.mjs
+
+      - name: Setup Java (Android)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0" "emulator" "system-images;android-34;google_apis;x86_64"
+          yes | sdkmanager --licenses || true
+
+      - name: Build Android debug APK
+        working-directory: src/android
+        run: ./gradlew :app:assembleDebug --console=plain
+
+      - name: Capture Android screenshot (emulator)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            adb install -r src/android/app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -n com.facetext.android/.MainActivity
+            sleep 8
+            adb exec-out screencap -p > docs/screenshots/android.png
+
+      - name: Stop local servers
+        if: always()
+        run: |
+          kill $(cat /tmp/server.pid) 2>/dev/null || true
+          kill $(cat /tmp/web.pid) 2>/dev/null || true
+
+      - name: Commit updated screenshots
+        run: |
+          git config user.name "2kfi"
+          git config user.email "153372974+2kfi@users.noreply.github.com"
+          git add docs/screenshots/web.png docs/screenshots/android.png README.md
+          if git diff --staged --quiet; then
+            echo "No screenshot changes"
+            exit 0
+          fi
+          git commit -m "CD: update UI screenshots for ${GITHUB_REF_NAME:-manual} [skip ci]"
+          git push origin HEAD:main
