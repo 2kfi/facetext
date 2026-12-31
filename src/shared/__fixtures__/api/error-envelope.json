@@ -1,0 +1,8 @@
+{
+  "code": "validation_error",
+  "message": "Invalid request",
+  "fieldErrors": {
+    "username": ["Username is required"],
+    "password": ["Must be at least 8 characters"]
+  }
+}
