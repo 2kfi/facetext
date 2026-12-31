@@ -120,6 +120,11 @@ fun ThreadScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
+    DisposableEffect(viewModel) {
+        viewModel.onScreenVisible()
+        onDispose { viewModel.onScreenHidden() }
+    }
+
     fun pickAndSend(uri: Uri?) {
         if (uri == null) return
         scope.launch {
