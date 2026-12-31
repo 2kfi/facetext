@@ -31,6 +31,7 @@ object WsEventTypes {
     const val DRAFT_UPDATE = "draft:update"
     const val DRAFT_CLEAR = "draft:clear"
     const val REACTION_LIVE = "reaction:live"
+    const val REACTION_UPDATED = "reaction:updated"
     const val MESSAGE_SEND = "message:send"
     const val MESSAGE_CREATED = "message:created"
 
@@ -159,6 +160,16 @@ data class ReactionLiveEvent(
     val senderId: String,
     val reaction: String,
     val nonce: String,
+)
+
+@Serializable
+data class ReactionUpdatedEvent(
+    val type: String = WsEventTypes.REACTION_UPDATED,
+    val conversationId: String,
+    val messageId: String,
+    val userId: String,
+    val emoji: String? = null,
+    val createdAt: String,
 )
 
 @Serializable

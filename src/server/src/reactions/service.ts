@@ -71,7 +71,7 @@ export async function setReaction(
   authHeader: string | undefined,
   messageId: unknown,
   body: unknown,
-): Promise<ServiceResult<{ reaction: ReactionDTO }>> {
+): Promise<ServiceResult<{ reaction: ReactionDTO; conversationId: string }>> {
   const auth = await authenticateBearer(db, authHeader);
   if (!auth.ok) return auth;
   if (!isUuid(messageId)) return err(400, "validation_error", "Invalid message id.", { messageId: ["Must be a UUID."] });
@@ -106,7 +106,7 @@ export async function setReaction(
       [messageId, auth.value.user.id],
     );
     if (!stored) return err(409, "conflict", "Reaction could not be saved.");
-    return { ok: true, value: { reaction: toDTO(stored) } };
+    return { ok: true, value: { reaction: toDTO(stored), conversationId: access.value.conversationId } };
   });
 }
 
@@ -114,7 +114,7 @@ export async function clearReaction(
   db: Db,
   authHeader: string | undefined,
   messageId: unknown,
-): Promise<ServiceResult<{ deleted: boolean }>> {
+): Promise<ServiceResult<{ deleted: boolean; conversationId: string; userId: string; messageId: string }>> {
   const auth = await authenticateBearer(db, authHeader);
   if (!auth.ok) return auth;
   if (!isUuid(messageId)) return err(400, "validation_error", "Invalid message id.", { messageId: ["Must be a UUID."] });
@@ -122,7 +122,7 @@ export async function clearReaction(
     const access = await ensureMessageMember(tx, messageId, auth.value.user.id);
     if (!access.ok) return access;
     const r = await tx.run("DELETE FROM reactions WHERE message_id = ? AND user_id = ?", [messageId, auth.value.user.id]);
-    return { ok: true, value: { deleted: r.changes > 0 } };
+    return { ok: true, value: { deleted: r.changes > 0, conversationId: access.value.conversationId, userId: auth.value.user.id, messageId } };
   });
 }
 

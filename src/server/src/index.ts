@@ -60,6 +60,7 @@ async function main(): Promise<void> {
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
   const webUi = createStaticHandler(webDistDir);
 
+  let ws: ReturnType<typeof attachWebSocketGateway>;
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -71,7 +72,11 @@ async function main(): Promise<void> {
       if (p === "/rtc/config") return await handleRtcConfig(req, res);
       if (p === "/messages") return await handleMessages(req, res, db);
       const msgReact = /^\/messages\/([^/]+)\/reactions$/.exec(p);
-      if (msgReact) return await handleMessageReactions(req, res, db, decodeURIComponent(msgReact[1]!));
+      if (msgReact) return await handleMessageReactions(req, res, db, decodeURIComponent(msgReact[1]!), {
+        onReactionUpdated: async (ev) => {
+          await ws.broadcastToConversation(ev.conversationId, { type: "reaction:updated", ...ev });
+        },
+      });
       const msgMatch = /^\/conversations\/([^/]+)\/messages$/.exec(p);
       if (msgMatch) return await handleConversationMessages(req, res, db, msgMatch[1]!);
       const convReact = /^\/conversations\/([^/]+)\/reactions$/.exec(p);
@@ -92,7 +97,7 @@ async function main(): Promise<void> {
     }
   });
 
-  attachWebSocketGateway(server, db);
+  ws = attachWebSocketGateway(server, db);
 
   server.listen(PORT, () => {
     // eslint-disable-next-line no-console

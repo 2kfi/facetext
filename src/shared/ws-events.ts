@@ -246,6 +246,17 @@ export type MessageCreatedEvent = WsEnvelope<
   }
 >;
 
+export type ReactionUpdatedEvent = WsEnvelope<
+  "reaction:updated",
+  {
+    conversationId: string;
+    messageId: string;
+    userId: string;
+    emoji: string | null;
+    createdAt: string;
+  }
+>;
+
 export type DurableMessageWsEvent = MessageSendEvent | MessageCreatedEvent;
 
 // --- Union -------------------------------------------------------------------
@@ -255,7 +266,8 @@ export type WsEvent =
   | SignalingWsEvent
   | LiveLifecycleWsEvent
   | EphemeralWsEvent
-  | DurableMessageWsEvent;
+  | DurableMessageWsEvent
+  | ReactionUpdatedEvent;
 
 export type WsEventType = WsEvent["type"];
 

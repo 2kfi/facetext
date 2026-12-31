@@ -8,6 +8,16 @@ import {
   setReaction,
 } from "../reactions/service.ts";
 
+export interface ReactionsRouteOptions {
+  onReactionUpdated?: (event: {
+    conversationId: string;
+    messageId: string;
+    userId: string;
+    emoji: string | null;
+    createdAt: string;
+  }) => void | Promise<void>;
+}
+
 /**
  * Mount in index.ts (Chief):
  *
@@ -27,17 +37,36 @@ export async function handleMessageReactions(
   res: ServerResponse,
   db: Db,
   messageId: string,
+  opts: ReactionsRouteOptions = {},
 ): Promise<void> {
   if (req.method === "POST") {
     const body = await readJsonBodyOrError(req, res);
     if (body === undefined) return;
     const result = await setReaction(db, req.headers.authorization, messageId, body);
     if (!result.ok) return sendError(res, result.status, result.error);
-    return sendJson(res, 200, result.value);
+    if (opts.onReactionUpdated) {
+      await opts.onReactionUpdated({
+        conversationId: result.value.conversationId,
+        messageId: result.value.reaction.messageId,
+        userId: result.value.reaction.userId,
+        emoji: result.value.reaction.emoji,
+        createdAt: result.value.reaction.createdAt,
+      });
+    }
+    return sendJson(res, 200, { reaction: result.value.reaction });
   }
   if (req.method === "DELETE") {
     const result = await clearReaction(db, req.headers.authorization, messageId);
     if (!result.ok) return sendError(res, result.status, result.error);
+    if (opts.onReactionUpdated) {
+      await opts.onReactionUpdated({
+        conversationId: result.value.conversationId,
+        messageId: result.value.messageId,
+        userId: result.value.userId,
+        emoji: null,
+        createdAt: new Date().toISOString(),
+      });
+    }
     res.statusCode = 204;
     res.setHeader("cache-control", "no-store");
     res.end();
