@@ -6,10 +6,27 @@ import type { UserDTO } from "../../shared/api";
 import type { AuthResponse } from "../../shared/api";
 
 type View = "loading" | "auth" | "home";
+export type ThemeMode = "light" | "dark";
+
+function readTheme(): ThemeMode {
+  try {
+    const t = localStorage.getItem("facetext.theme");
+    if (t === "dark" || t === "light") return t;
+  } catch { /* ignore */ }
+  return "light";
+}
+
+function applyTheme(theme: ThemeMode) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem("facetext.theme", theme); } catch { /* ignore */ }
+}
 
 export function App() {
   const [view, setView] = useState<View>("loading");
   const [user, setUser] = useState<UserDTO | null>(null);
+  const [theme, setTheme] = useState<ThemeMode>(() => readTheme());
+
+  useEffect(() => { applyTheme(theme); }, [theme]);
 
   useEffect(() => {
     let cancelled = false;
@@ -21,13 +38,10 @@ export function App() {
       })
       .catch(() => {
         if (cancelled) return;
-        // Stale/invalid token: clear so we don't loop on a bad session.
         setAuthToken(null);
         setView("auth");
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, []);
 
   function handleAuthed(auth: AuthResponse) {
@@ -42,17 +56,22 @@ export function App() {
 
   if (view === "loading") {
     return (
-      <main className="auth-page">
-        <div className="auth-shell">
-          <p className="loading-text" aria-live="polite">Loading...</p>
-        </div>
+      <main className="loading-page">
+        <p className="loading-text" aria-live="polite">Loading...</p>
       </main>
     );
   }
 
   if (view === "auth" || !user) {
-    return <AuthScreen onAuthed={handleAuthed} />;
+    return <AuthScreen onAuthed={handleAuthed} theme={theme} onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))} />;
   }
 
-  return <InboxScreen user={user} onSignOut={handleSignOut} />;
+  return (
+    <InboxScreen
+      user={user}
+      onSignOut={handleSignOut}
+      theme={theme}
+      onThemeChange={setTheme}
+    />
+  );
 }

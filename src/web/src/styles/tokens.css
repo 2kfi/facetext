@@ -1,56 +1,62 @@
 /*
- * FaceText DM chrome tokens.
- * OpenUI references (Instagram DM): APP-00000253 / FLW-00000555 (iOS DM flow, chrome structure),
- * APP-00000905 / SCR-00308269, SCR-00137572, SCR-00078255 (web messaging screens, sampled colors).
- * Values are an original FaceText token set inspired by Instagram DM's clean neutral chrome + blue action.
+ * FaceText tokens — mapped to Stitch design system.
+ * Light: crisp Instagram-DM-like surfaces. Dark: obsidian live/video stage.
  */
 :root {
   color-scheme: light;
 
   /* Surface */
-  --bg: #ffffff;
-  --surface: #ffffff;
-  --surface-2: #efefef;
-  --surface-inverse: #000000;
+  --bg: #FAF8FF;
+  --surface: #FFFFFF;
+  --surface-2: #F3F3FE;
+  --surface-3: #EDEDF9;
+  --surface-inverse: #11131B;
 
   /* Text */
-  --text: #000000;
-  --text-muted: #737373;
-  --text-inverse: #ffffff;
+  --text: #191B23;
+  --text-muted: #434655;
+  --text-soft: #737686;
+  --text-inverse: #FFFFFF;
 
   /* Border */
-  --border: #dbdbdb;
-  --border-strong: #c7c7c7;
+  --border: #C3C6D7;
+  --border-subtle: #DFE1F4;
+  --border-strong: #737686;
 
-  /* Brand/action (Instagram-DM-like blue accent) */
-  --accent: #0095f6;
-  --accent-hover: #1877f2;
-  --accent-soft: #e7f3ff;
-  --accent-text: #ffffff;
+  /* Brand/action */
+  --accent: #004AC6;
+  --accent-hover: #2563EB;
+  --accent-soft: #EDEDF9;
+  --accent-text: #FFFFFF;
+  --primary-container: #2563EB;
+  --on-primary-container: #EEEFFF;
 
   /* Status */
-  --danger: #ed4956;
-  --danger-soft: #ffefef;
-  --success: #58c322;
-  --presence-online: #78de45;
+  --danger: #E11D48;
+  --danger-soft: #FFDAD6;
+  --live-red: #E11D48;
+  --live-green: #16A34A;
+  --presence-online: #16A34A;
 
   /* Message/chrome accents */
-  --unread-badge: #0095f6;
-  --focus: #0095f6;
-  --bubble-mine: #3797f0;
-  --bubble-mine-text: #ffffff;
-  --bubble-theirs: #efefef;
-  --bubble-theirs-text: #000000;
+  --unread-badge: #2563EB;
+  --focus: #2563EB;
+  --bubble-mine: #2563EB;
+  --bubble-mine-text: #EEEFFF;
+  --bubble-theirs: #EDEDF9;
+  --bubble-theirs-text: #191B23;
 
   /* Typography */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-size-xs: 0.75rem;
-  --font-size-sm: 0.875rem;
-  --font-size-md: 1rem;
-  --font-size-lg: 1.25rem;
-  --font-size-xl: 1.5rem;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-display: "Spline Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --font-size-xs: 12px;
+  --font-size-sm: 14px;
+  --font-size-md: 15px;
+  --font-size-lg: 20px;
+  --font-size-xl: 28px;
   --line-tight: 1.2;
-  --line-normal: 1.4;
+  --line-normal: 1.45;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -67,90 +73,60 @@
   --space-10: 40px;
 
   /* Radius */
-  --radius-sm: 8px;
+  --radius-sm: 6px;
   --radius-md: 12px;
-  --radius-lg: 22px;
-  --radius-pill: 999px;
+  --radius-lg: 20px;
+  --radius-xl: 24px;
+  --radius-pill: 9999px;
 
   /* Layout / elevation */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.08);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.12);
-  --nav-height: 60px;
-  --sidebar-width: 380px;
-  --content-max: 1120px;
-  --transition: 150ms ease;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --nav-width: 72px;
+  --sidebar-width: 360px;
+  --transition: 160ms ease-out;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.2, 0.9, 0.2, 1);
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #000000;
-  --surface: #000000;
-  --surface-2: #121212;
-  --surface-inverse: #ffffff;
+  --bg: #11131B;
+  --surface: #191B23;
+  --surface-2: #1D1F27;
+  --surface-3: #282A32;
+  --surface-inverse: #FAF8FF;
 
-  --text: #f5f5f5;
-  --text-muted: #a8a8a8;
-  --text-inverse: #000000;
+  --text: #E1E2ED;
+  --text-muted: #C3C6D7;
+  --text-soft: #8D90A0;
+  --text-inverse: #191B23;
 
-  --border: #262626;
-  --border-strong: #363636;
+  --border: #434655;
+  --border-subtle: #32343D;
+  --border-strong: #8D90A0;
 
-  --accent: #0095f6;
-  --accent-hover: #4cb5f9;
-  --accent-soft: #0a2740;
-  --accent-text: #ffffff;
+  --accent: #B4C5FF;
+  --accent-hover: #D7E2FF;
+  --accent-soft: #282A32;
+  --accent-text: #002A78;
+  --primary-container: #2563EB;
+  --on-primary-container: #EEEFFF;
 
-  --danger: #ed4956;
+  --danger: #FFB4AB;
   --danger-soft: #3a1518;
-  --success: #58c322;
-  --presence-online: #78de45;
+  --live-red: #E11D48;
+  --live-green: #16A34A;
+  --presence-online: #16A34A;
 
-  --unread-badge: #0095f6;
-  --focus: #0095f6;
-  --bubble-mine: #3797f0;
-  --bubble-mine-text: #ffffff;
-  --bubble-theirs: #262626;
-  --bubble-theirs-text: #f5f5f5;
+  --unread-badge: #2563EB;
+  --focus: #B4C5FF;
+  --bubble-mine: #2563EB;
+  --bubble-mine-text: #EEEFFF;
+  --bubble-theirs: #282A32;
+  --bubble-theirs-text: #E1E2ED;
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-
-    --bg: #000000;
-    --surface: #000000;
-    --surface-2: #121212;
-    --surface-inverse: #ffffff;
-
-    --text: #f5f5f5;
-    --text-muted: #a8a8a8;
-    --text-inverse: #000000;
-
-    --border: #262626;
-    --border-strong: #363636;
-
-    --accent: #0095f6;
-    --accent-hover: #4cb5f9;
-    --accent-soft: #0a2740;
-    --accent-text: #ffffff;
-
-    --danger: #ed4956;
-    --danger-soft: #3a1518;
-    --success: #58c322;
-    --presence-online: #78de45;
-
-    --unread-badge: #0095f6;
-    --focus: #0095f6;
-    --bubble-mine: #3797f0;
-    --bubble-mine-text: #ffffff;
-    --bubble-theirs: #262626;
-    --bubble-theirs-text: #f5f5f5;
-
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
-  }
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.35);
 }

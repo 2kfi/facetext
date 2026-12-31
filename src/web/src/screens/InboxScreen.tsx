@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ConversationDTO, MemberDTO, NoteDTO, UserDTO } from "../../../shared/api";
 import {
   ApiClientError,
@@ -18,10 +18,14 @@ import {
 import { WsClient, isPresenceUpdate, type WsStatus } from "../api/ws";
 import type { PresenceState, WsEvent } from "../../../shared/ws-events";
 import { ThreadScreen } from "./ThreadScreen";
+import { SettingsScreen } from "./SettingsScreen";
+import type { ThemeMode } from "../App";
 
 type Props = {
   user: UserDTO;
   onSignOut: () => void;
+  theme: ThemeMode;
+  onThemeChange: (t: ThemeMode) => void;
 };
 
 type Row = {
@@ -46,7 +50,6 @@ function labelFor(
   }
   if (row.otherMember?.nicknameOverride?.trim()) return row.otherMember.nicknameOverride.trim();
   if (otherUser?.username) return otherUser.username;
-  // Honest fallback only while the profile is pending or failed to load.
   return "Direct message";
 }
 
@@ -68,14 +71,10 @@ function formatTime(iso: string | null): string {
     : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-function UserAvatar({ user, label, large = false }: { user: UserDTO | undefined; label: string; large?: boolean }) {
+function Avatar({ user, label, className = "thread-avatar" }: { user: UserDTO | undefined; label: string; className?: string }) {
   return (
-    <div className={`avatar${large ? " avatar-lg" : ""}`} aria-hidden="true">
-      {user?.avatarUrl ? (
-        <img src={user.avatarUrl} alt="" className="avatar-img" />
-      ) : (
-        <span>{initials(label)}</span>
-      )}
+    <div className={className} aria-hidden="true">
+      {user?.avatarUrl ? <img src={user.avatarUrl} alt="" /> : <span>{initials(label)}</span>}
     </div>
   );
 }
@@ -94,7 +93,7 @@ function errorMessage(err: unknown): string {
   return "Something went wrong.";
 }
 
-export function InboxScreen({ user, onSignOut }: Props) {
+export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
   const [wsStatus, setWsStatus] = useState<WsStatus>("idle");
   const [me] = useState<UserDTO>(user);
   const [rows, setRows] = useState<Row[]>([]);
@@ -116,8 +115,10 @@ export function InboxScreen({ user, onSignOut }: Props) {
   const [dmSearching, setDmSearching] = useState(false);
   const [dmBusy, setDmBusy] = useState(false);
   const [dmError, setDmError] = useState<string | null>(null);
-  // Real presence from WS presence:update events (Ticket 8). Keyed by conversationId -> userId.
   const [presenceByConv, setPresenceByConv] = useState<Record<string, Record<string, PresenceState>>>({});
+  const [showSettings, setShowSettings] = useState(false);
+  const [showNewDm, setShowNewDm] = useState(false);
+  const [navDir, setNavDir] = useState<"forward" | "back">("forward");
 
   const ws = useMemo(() => new WsClient(), []);
   const loadInboxRef = useRef<() => Promise<void>>(async () => {});
@@ -138,7 +139,6 @@ export function InboxScreen({ user, onSignOut }: Props) {
         return;
       }
 
-      // Real-time message:created updates (inbox preview/order/unread).
       if (event.type === "message:created") {
         const msg = event.message;
         const convId = msg.conversationId;
@@ -154,7 +154,6 @@ export function InboxScreen({ user, onSignOut }: Props) {
           const lastMessageAt = msg.createdAt;
           const isOwn = msg.senderId === me.id;
           const isSelected = selectedIdRef.current === convId;
-          // If viewing this conversation, mark as read locally; ThreadScreen will mark-read on server.
           const myMember = row.myMember
             ? {
                 ...row.myMember,
@@ -181,7 +180,6 @@ export function InboxScreen({ user, onSignOut }: Props) {
       }
     });
     const offReconnect = ws.onReconnect(() => {
-      // Resync after drop: reload inbox (and presence best-effort). ThreadScreen handles its own resync.
       void loadInboxRef.current();
       void bootstrapPresence().then((presence) => {
         if (Object.keys(presence).length > 0) {
@@ -254,8 +252,6 @@ export function InboxScreen({ user, onSignOut }: Props) {
       });
       setRows(nextRows);
 
-      // Real usernames/avatars for DM counterparts, bounded and cached so
-      // refreshes and re-renders do not refetch profiles already loaded.
       const toFetchProfiles = Array.from(
         new Set(nextRows.map((r) => r.otherUserId).filter((id): id is string => Boolean(id))),
       )
@@ -295,17 +291,9 @@ export function InboxScreen({ user, onSignOut }: Props) {
     }
   }
 
-  useEffect(() => {
-    loadInboxRef.current = loadInbox;
-  });
+  useEffect(() => { loadInboxRef.current = loadInbox; });
+  useEffect(() => { void loadInbox(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [me.id]);
 
-  useEffect(() => {
-    void loadInbox();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [me.id]);
-
-  // Debounced username search for the new-DM picker. Stale responses are
-  // dropped via the cancelled flag so an older query never overwrites a newer one.
   useEffect(() => {
     const query = dmQuery.trim();
     if (!query) {
@@ -338,8 +326,6 @@ export function InboxScreen({ user, onSignOut }: Props) {
   }, [dmQuery, me.id]);
 
   function handleSignOut() {
-    // Best-effort server logout + live-end cleanup. ThreadScreen unmount cleanup sends live:end
-    // while WS is still open (child cleanup runs before parent cleanup closes WS).
     void logout().catch(() => { /* best-effort */ });
     setAuthToken(null);
     onSignOut();
@@ -348,10 +334,7 @@ export function InboxScreen({ user, onSignOut }: Props) {
   async function handleSaveNote(e: FormEvent) {
     e.preventDefault();
     const text = noteDraft.trim();
-    if (!text) {
-      setNoteError("Write a note first.");
-      return;
-    }
+    if (!text) { setNoteError("Write a note first."); return; }
     setNoteBusy(true);
     setNoteError(null);
     try {
@@ -383,30 +366,22 @@ export function InboxScreen({ user, onSignOut }: Props) {
     setDmError(null);
     setDmBusy(true);
     try {
-      // Cache the picked profile so the new row shows it without a refetch.
       profilesRef.current = { ...profilesRef.current, [target.id]: target };
       setProfiles(profilesRef.current);
       const res = await createConversation({ kind: "dm", participantUserId: target.id });
       setDmQuery("");
       setDmResults([]);
       await loadInbox();
+      setNavDir("forward");
       setSelectedId(res.conversation.id);
       setMobilePane("detail");
+      setShowNewDm(false);
+      setShowSettings(false);
     } catch (err) {
       setDmError(errorMessage(err));
     } finally {
       setDmBusy(false);
     }
-  }
-
-  function handleStartDm(e: FormEvent) {
-    e.preventDefault();
-    const first = dmResults[0];
-    if (!first) {
-      setDmError("Search for a username, then select a person to message.");
-      return;
-    }
-    void startDmWith(first);
   }
 
   function handleConversationRead(conversationId: string, lastReadAt: string) {
@@ -425,6 +400,32 @@ export function InboxScreen({ user, onSignOut }: Props) {
 
   const selected = rows.find((r) => r.conversation.id === selectedId) ?? null;
 
+  const threadListRef = useRef<HTMLDivElement | null>(null);
+  const prevRowTops = useRef<Map<string, number>>(new Map());
+  useLayoutEffect(() => {
+    const el = threadListRef.current;
+    if (!el) return;
+    const items = Array.from(el.querySelectorAll<HTMLElement>("[data-conv-id]"));
+    const next = new Map<string, number>();
+    for (const it of items) {
+      const id = it.dataset.convId;
+      if (!id) continue;
+      const top = it.getBoundingClientRect().top;
+      next.set(id, top);
+      const prev = prevRowTops.current.get(id);
+      if (prev !== undefined) {
+        const delta = prev - top;
+        if (Math.abs(delta) > 1) {
+          it.animate(
+            [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
+            { duration: 220, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+          );
+        }
+      }
+    }
+    prevRowTops.current = next;
+  }, [rows]);
+
   const noteUsers = rows
     .map((r) => r.otherUserId)
     .filter((id): id is string => Boolean(id))
@@ -432,273 +433,241 @@ export function InboxScreen({ user, onSignOut }: Props) {
     .slice(0, NOTE_USER_LIMIT);
 
   return (
-    <main className="inbox-page">
-      <header className="inbox-topbar">
-        <div>
-          <p className="auth-brand">FaceText</p>
-          <p className="home-subtitle">
-            Signed in as <strong>{me.username}</strong>
-          </p>
-        </div>
-        <div className="home-header-actions">
-          <span className={`status-pill status-${wsStatus}`} aria-label={`WebSocket ${wsStatus}`}>
-            WS: {wsStatus}
-          </span>
-          <button type="button" className="secondary-button" onClick={() => void loadInbox()}>
-            Refresh
+    <div className={`app-shell ${showSettings ? "settings-mode" : ""} ${mobilePane === "list" ? "show-list" : "show-detail"}`}>
+      <aside className="nav-rail" aria-label="Main navigation">
+        <div className="nav-rail-top">
+          <button type="button" className="nav-brand" aria-label="FaceText home" onClick={() => { setNavDir("back"); setShowSettings(false); setMobilePane("list"); }}>
+            <span className="material-symbols-outlined filled" style={{ fontSize: 22 }}>videocam</span>
           </button>
-          <button type="button" className="secondary-button" onClick={handleSignOut}>
-            Sign out
-          </button>
+          <nav className="nav-group" aria-label="Primary">
+            <button type="button" className={`nav-btn ${!showSettings ? "active" : ""}`} aria-label="Messages" aria-current={!showSettings ? "page" : undefined} title="Messages" onClick={() => { setNavDir("back"); setShowSettings(false); setMobilePane("list"); }}>
+              <span className={`material-symbols-outlined ${!showSettings ? "filled" : ""}`}>chat_bubble</span>
+              <span className="nav-btn-label">Messages</span>
+            </button>
+            <button type="button" className={`nav-btn ${showSettings ? "active" : ""}`} aria-label="Settings" aria-current={showSettings ? "page" : undefined} title="Settings" onClick={() => { setNavDir("forward"); setShowSettings(true); }}>
+              <span className={`material-symbols-outlined ${showSettings ? "filled" : ""}`}>settings</span>
+              <span className="nav-btn-label">Settings</span>
+            </button>
+          </nav>
         </div>
-      </header>
+        <button type="button" className="nav-avatar-btn" aria-label="Open settings" onClick={() => { setNavDir("forward"); setShowSettings(true); }} title={me.username}>
+          {me.avatarUrl ? <img src={me.avatarUrl} alt="" /> : <span className="nav-avatar-fallback">{initials(me.username)}</span>}
+        </button>
+      </aside>
 
-      <div className={`inbox-shell ${mobilePane === "detail" ? "mobile-detail" : "mobile-list"}`}>
-        <section className="inbox-pane inbox-list-pane" aria-label="Inbox">
-          <div className="pane-header">
-            <h1 className="pane-title">Messages</h1>
-            <p className="home-muted">Direct messages</p>
-          </div>
-
-          <div className="notes-section" aria-labelledby="notes-title">
-            <div className="section-row">
-              <h2 id="notes-title" className="section-title">Notes</h2>
-              <span className="home-muted">Visible for 24 hours</span>
-            </div>
-
-            <div className="notes-row">
-              <div className="note-card note-card-me">
-                <div className="note-avatar-wrap">
-                  <div className="avatar avatar-lg" aria-hidden="true">
-                    {me.avatarUrl ? (
-                      <img src={me.avatarUrl} alt="" className="avatar-img" />
-                    ) : (
-                      <span>{initials(me.username)}</span>
-                    )}
-                  </div>
-                  <div className="note-bubble" aria-label="Your note">
-                    {myNote ? myNote.text : "Share a note..."}
-                  </div>
-                </div>
-                <p className="note-name">Your note</p>
-                {myNote ? (
-                  <div className="note-meta">
-                    <span className="home-muted">Expires {formatTime(myNote.expiresAt)}</span>
-                    <button
-                      type="button"
-                      className="link-button"
-                      onClick={() => void handleDeleteNote()}
-                      disabled={noteBusy}
-                    >
-                      Delete
-                    </button>
-                  </div>
-                ) : (
-                  <form className="note-compose" onSubmit={handleSaveNote}>
-                    <label className="sr-only" htmlFor="note-input">Note text</label>
-                    <input
-                      id="note-input"
-                      className="field-input note-input"
-                      value={noteDraft}
-                      onChange={(e) => setNoteDraft(e.target.value)}
-                      placeholder="Write a short note"
-                      maxLength={280}
-                    />
-                    <button type="submit" className="primary-button note-send" disabled={noteBusy}>
-                      {noteBusy ? "Saving..." : "Post"}
-                    </button>
-                  </form>
-                )}
-                {noteError && <p className="field-error" role="alert">{noteError}</p>}
+      {showSettings ? (
+        <div className={`route-surface ${navDir === "back" ? "slide-back" : "slide-forward"}`} key="settings">
+          <SettingsScreen
+            user={me}
+            theme={theme}
+            onThemeChange={onThemeChange}
+            onBack={() => { setNavDir("back"); setShowSettings(false); }}
+            onSignOut={handleSignOut}
+          />
+        </div>
+      ) : (
+        <>
+          <section className="inbox-pane" aria-label="Conversations">
+            <header className="inbox-pane-header">
+              <div>
+                <h1 className="inbox-pane-title">
+                  {me.username}
+                  <span className="material-symbols-outlined" style={{ fontSize: 18, color: "var(--text-muted)" }} aria-hidden="true">keyboard_arrow_down</span>
+                </h1>
+                <p className="home-muted" style={{ marginTop: 2 }}>WS: {wsStatus}</p>
               </div>
-              <div className="notes-others" aria-label="Notes from people you message">
-                {noteUsers.length === 0 ? (
-                  <p className="home-muted notes-empty">Notes from people in your conversations appear here.</p>
-                ) : (
-                  noteUsers.map((id) => {
-                    const note = otherNotes[id];
-                    const row = rows.find((r) => r.otherUserId === id);
-                    const name = row ? rowLabel(row) : (profiles[id]?.username ?? "Direct message");
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        className="note-card note-card-button"
-                        onClick={() => {
-                          if (row) {
-                            setSelectedId(row.conversation.id);
-                            setMobilePane("detail");
-                          }
-                        }}
-                        aria-label={row ? `Open conversation with ${name}` : name}
-                      >
-                        <div className="note-avatar-wrap">
-                          <UserAvatar user={profiles[id]} label={name} large />
-                          <div className={`note-bubble ${note ? "" : "note-bubble-empty"}`}>
-                            {note ? note.text : "No note"}
-                          </div>
-                        </div>
-                        <p className="note-name" title={name}>{name}</p>
-                        {note && <p className="note-expiry">Expires {formatTime(note.expiresAt)}</p>}
-                      </button>
-                    );
-                  })
-                )}
+              <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                <button type="button" className="inbox-icon-btn" aria-label="Refresh" title="Refresh" onClick={() => void loadInbox()}>
+                  <span className="material-symbols-outlined" style={{ fontSize: 20 }}>refresh</span>
+                  <span className="inbox-icon-btn-label">Refresh</span>
+                </button>
+                <button type="button" className="inbox-icon-btn" aria-label="New message" title="New message" onClick={() => setShowNewDm((v) => !v)}>
+                  <span className="material-symbols-outlined" style={{ fontSize: 20 }}>edit_square</span>
+                  <span className="inbox-icon-btn-label">New message</span>
+                </button>
               </div>
-            </div>
-          </div>
+            </header>
 
-          <div className="dm-section" aria-labelledby="dm-title">
-            <div className="section-row">
-              <h2 id="dm-title" className="section-title">New message</h2>
-            </div>
-            <form className="dm-form" onSubmit={handleStartDm}>
-              <label className="field dm-field" htmlFor="dm-search">
-                <span className="field-label">Search by username</span>
+            <div className="inbox-search">
+              <div className="search-wrap">
+                <span className="material-symbols-outlined search-icon" aria-hidden="true">search</span>
                 <input
-                  id="dm-search"
                   type="search"
-                  className="field-input"
+                  className="search-input"
+                  placeholder="Search people or chats"
                   value={dmQuery}
-                  onChange={(e) => setDmQuery(e.target.value)}
-                  placeholder="Start typing a username"
+                  onChange={(e) => { setDmQuery(e.target.value); setShowNewDm(true); }}
+                  aria-label="Search by username"
                   autoCapitalize="none"
                   autoComplete="off"
                   spellCheck={false}
-                  aria-describedby="dm-search-hint"
                 />
-              </label>
-              <button type="submit" className="primary-button dm-submit" disabled={dmBusy}>
-                {dmBusy ? "Starting..." : "Start DM"}
-              </button>
-            </form>
-            <p className="home-muted dm-help" id="dm-search-hint">
-              {dmSearching ? "Searching..." : "Select a person to open a direct message."}
-            </p>
-            {dmQuery.trim() && !dmSearching && dmResults.length === 0 && !dmError && (
-              <p className="home-muted" role="status">No users match &ldquo;{dmQuery.trim()}&rdquo;.</p>
-            )}
-            {dmResults.length > 0 && (
-              <ul className="user-picker-list" aria-label="Matching users">
-                {dmResults.map((u) => (
-                  <li key={u.id}>
-                    <button
-                      type="button"
-                      className="user-picker-row"
-                      onClick={() => void startDmWith(u)}
-                      disabled={dmBusy}
-                      aria-label={`Start direct message with ${u.username}`}
-                    >
-                      <UserAvatar user={u} label={u.username} />
-                      <span className="user-picker-name">{u.username}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {dmError && <p className="field-error" role="alert">{dmError}</p>}
-          </div>
-
-          <div className="conversations-section" aria-labelledby="conversations-title">
-            <div className="section-row">
-              <h2 id="conversations-title" className="section-title">Messages</h2>
-              <span className="home-muted">{rows.length}</span>
+              </div>
             </div>
 
-            {loading && <p className="home-muted">Loading conversations...</p>}
-            {loadError && <p className="field-error" role="alert">{loadError}</p>}
-            {!loading && !loadError && rows.length === 0 && (
-              <p className="home-muted empty-state">No conversations yet. Search for a username above to start a DM.</p>
+            <div className="notes-row" aria-label="Notes">
+              <div className="note-item">
+                <div className={`note-bubble-pill ${myNote ? "has-note" : ""}`} title={myNote?.text ?? "Add a note"}>
+                  {myNote ? myNote.text : "Note..."}
+                </div>
+                <div className="note-avatar">
+                  {me.avatarUrl ? <img src={me.avatarUrl} alt="" /> : <span>{initials(me.username)}</span>}
+                </div>
+                <span className="note-name">You</span>
+              </div>
+              {noteUsers.map((id) => {
+                const note = otherNotes[id];
+                const row = rows.find((r) => r.otherUserId === id);
+                const name = row ? rowLabel(row) : (profiles[id]?.username ?? "DM");
+                const u = profiles[id];
+                const online = row ? presenceByConv[row.conversation.id]?.[id] === "online" : false;
+                return (
+                  <button key={id} type="button" className="note-item" style={{ background: "none", border: 0, padding: 0, cursor: row ? "pointer" : "default" }}
+                    onClick={() => { if (row) { setNavDir("forward"); setSelectedId(row.conversation.id); setMobilePane("detail"); } }}>
+                    <div className={`note-bubble-pill ${note ? "has-note" : ""}`}>{note ? note.text : "..."}</div>
+                    <div className={`note-avatar ${online ? "online-ring" : ""}`}>
+                      {u?.avatarUrl ? <img src={u.avatarUrl} alt="" /> : <span>{initials(name)}</span>}
+                    </div>
+                    <span className="note-name" title={name}>{name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="note-compose-inline">
+              <form style={{ display: "flex", gap: 8, width: "100%" }} onSubmit={handleSaveNote}>
+                <label className="sr-only" htmlFor="note-input">Note text</label>
+                <input
+                  id="note-input"
+                  className="field-input"
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder={myNote ? "Replace your note..." : "Write a short note"}
+                  maxLength={280}
+                />
+                <button type="submit" className="primary-button" disabled={noteBusy}>{noteBusy ? "..." : "Post"}</button>
+                {myNote && <button type="button" className="secondary-button" onClick={() => void handleDeleteNote()} disabled={noteBusy}>Clear</button>}
+              </form>
+            </div>
+            {noteError && <p className="field-error" role="alert" style={{ padding: "0 24px 8px" }}>{noteError}</p>}
+
+            {showNewDm && (
+              <div className="new-dm-panel">
+                <p className="home-muted" style={{ marginBottom: 8 }}>{dmSearching ? "Searching..." : "Select a person to start a DM."}</p>
+                {dmQuery.trim() && !dmSearching && dmResults.length === 0 && !dmError && (
+                  <p className="home-muted" role="status">No users match “{dmQuery.trim()}”.</p>
+                )}
+                {dmResults.length > 0 && (
+                  <ul className="user-picker-list" aria-label="Matching users">
+                    {dmResults.map((u) => (
+                      <li key={u.id}>
+                        <button type="button" className="user-picker-row" onClick={() => void startDmWith(u)} disabled={dmBusy}>
+                          <Avatar user={u} label={u.username} />
+                          <span className="user-picker-name">{u.username}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {dmError && <p className="field-error" role="alert">{dmError}</p>}
+              </div>
             )}
 
-            <ul className="conversation-list">
+            <div className="thread-list" aria-label="Messages" ref={threadListRef}>
+              {loading && <p className="inbox-empty">Loading conversations...</p>}
+              {loadError && <p className="field-error" role="alert" style={{ padding: "12px 24px" }}>{loadError}</p>}
+              {!loading && !loadError && rows.length === 0 && (
+                <p className="inbox-empty">No conversations yet. Search for a username above to start a DM.</p>
+              )}
               {rows.map((row) => {
                 const selectedRow = row.conversation.id === selectedId;
                 const unread = isUnread(row);
                 const when = formatTime(row.conversation.lastMessageAt);
                 const label = rowLabel(row);
                 const otherUser = row.otherUserId ? profiles[row.otherUserId] : undefined;
+                const otherOnline = row.otherUserId ? presenceByConv[row.conversation.id]?.[row.otherUserId] === "online" : false;
                 return (
-                  <li key={row.conversation.id}>
-                    <button
-                      type="button"
-                      className={`conversation-row ${selectedRow ? "selected" : ""}`}
-                      onClick={() => {
-                        setSelectedId(row.conversation.id);
-                        setMobilePane("detail");
-                      }}
-                      aria-current={selectedRow ? "true" : undefined}
-                    >
-                      <UserAvatar user={otherUser} label={label} />
-                      <div className="conversation-main">
-                        <div className="conversation-top">
-                          <span className={`conversation-name ${unread ? "unread" : ""}`}>
-                            {label}
-                          </span>
-                          <span className="conversation-time">{when}</span>
-                        </div>
-                        <div className="conversation-bottom">
-                          <span className="conversation-preview">
-                            {row.conversation.kind === "group"
-                              ? "Group"
-                              : otherUser?.username
-                                ? `@${otherUser.username}`
-                                : "Direct message"}
-                            {row.otherMember?.nicknameOverride ? ` · nickname set` : ""}
-                          </span>
-                          {unread && <span className="unread-dot" aria-label="Unread activity"></span>}
-                        </div>
+                  <button
+                    key={row.conversation.id}
+                    type="button"
+                    data-conv-id={row.conversation.id}
+                    className={`thread-row ${selectedRow ? "selected" : ""}`}
+                    onClick={() => {
+                      setNavDir("forward");
+                      setSelectedId(row.conversation.id);
+                      setMobilePane("detail");
+                      setShowSettings(false);
+                    }}
+                    aria-current={selectedRow ? "true" : undefined}
+                  >
+                    <div className="thread-avatar-wrap">
+                      <Avatar user={otherUser} label={label} />
+                      {row.conversation.kind === "dm" && otherOnline && <span className="presence-dot" aria-label="Online" />}
+                    </div>
+                    <div className="thread-row-main">
+                      <div className="thread-row-top">
+                        <span className={`thread-name ${unread ? "unread" : ""}`}>{label}</span>
+                        <span className="thread-meta">
+                          {when && <span className="thread-time">{when}</span>}
+                          {unread && <span className="thread-unread-count" aria-label="Unread">•</span>}
+                        </span>
                       </div>
-                    </button>
-                  </li>
+                      <p className={`thread-preview ${unread ? "unread" : ""}`}>
+                        {row.conversation.kind === "group"
+                          ? "Group"
+                          : otherUser?.username
+                            ? `@${otherUser.username}`
+                            : "Direct message"}
+                        {row.otherMember?.nicknameOverride ? ` · nickname set` : ""}
+                      </p>
+                    </div>
+                  </button>
                 );
               })}
-            </ul>
-          </div>
-        </section>
+            </div>
+          </section>
 
-        <section className="inbox-pane inbox-detail-pane" aria-label="Conversation">
-          {selected ? (
-            <ThreadScreen
-              key={selected.conversation.id}
-              me={me}
-              conversation={selected.conversation}
-              members={selected.members}
-              otherUser={selected.otherUserId ? profiles[selected.otherUserId] : undefined}
-              label={rowLabel(selected)}
-              onBack={() => setMobilePane("list")}
-              onConversationRead={handleConversationRead}
-              ws={ws}
-              peerUserId={selected.otherUserId}
-              peerPresent={(() => {
-                if (!selected.otherUserId) return false;
-                const st = presenceByConv[selected.conversation.id]?.[selected.otherUserId];
-                // Unknown presence: don't block Live (best-effort). Explicit offline blocks.
-                return st !== "offline";
-              })()}
-              groupPeerUserIds={selected.members.map((m) => m.userId).filter((id) => id !== me.id)}
-              onlinePeerUserIds={(() => {
-                const known = presenceByConv[selected.conversation.id] ?? {};
-                const ids = selected.members.map((m) => m.userId).filter((id) => id !== me.id);
-                // Include peers known online or unknown (don't block Live on unknown presence).
-                return ids.filter((id) => known[id] !== "offline");
-              })()}
-            />
-          ) : (
-            <>
-              <div className="detail-header">
-                <div>
-                  <h2 className="pane-title detail-title">Select a conversation</h2>
-                  <p className="home-muted">Pick a conversation from the inbox.</p>
+          <section className="detail-pane" aria-label="Conversation">
+            <div className={`route-surface ${navDir === "back" ? "slide-back" : "slide-forward"}`} key={selected ? selected.conversation.id : "empty"}>
+              {selected ? (
+                <ThreadScreen
+                  me={me}
+                  conversation={selected.conversation}
+                  members={selected.members}
+                  otherUser={selected.otherUserId ? profiles[selected.otherUserId] : undefined}
+                  label={rowLabel(selected)}
+                  onBack={() => { setNavDir("back"); setMobilePane("list"); }}
+                  onConversationRead={handleConversationRead}
+                  ws={ws}
+                  peerUserId={selected.otherUserId}
+                  peerPresent={(() => {
+                    if (!selected.otherUserId) return false;
+                    const st = presenceByConv[selected.conversation.id]?.[selected.otherUserId];
+                    return st !== "offline";
+                  })()}
+                  groupPeerUserIds={selected.members.map((m) => m.userId).filter((id) => id !== me.id)}
+                  onlinePeerUserIds={(() => {
+                    const known = presenceByConv[selected.conversation.id] ?? {};
+                    const ids = selected.members.map((m) => m.userId).filter((id) => id !== me.id);
+                    return ids.filter((id) => known[id] !== "offline");
+                  })()}
+                />
+              ) : (
+                <div className="detail-empty">
+                  <div className="detail-empty-icon">
+                    <span className="material-symbols-outlined" style={{ fontSize: 32 }}>chat_bubble</span>
+                  </div>
+                  <h2>Your messages</h2>
+                  <p>Select a conversation or start a new DM to begin chatting.</p>
+                  <button type="button" className="primary-button" style={{ marginTop: 8 }} onClick={() => { setShowNewDm(true); (document.querySelector('.search-input') as HTMLInputElement | null)?.focus(); }}>
+                    New message
+                  </button>
                 </div>
-              </div>
-              <div className="detail-empty">
-                <p className="home-muted">No conversation selected.</p>
-              </div>
-            </>
-          )}
-        </section>
-      </div>
-    </main>
+              )}
+            </div>
+          </section>
+        </>
+      )}
+    </div>
   );
 }
