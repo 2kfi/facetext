@@ -3,8 +3,9 @@ import { getAuthToken } from "./client";
 
 // Default to same-origin (/ws) so the web UI works when served beside the API.
 // For split dev (Vite on :5173, API on :3000) set VITE_WS_URL explicitly.
+const configuredWsUrl = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
 const WS_URL =
-  import.meta.env.VITE_WS_URL ??
+  configuredWsUrl ||
   `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`;
 
 export type WsStatus = "idle" | "connecting" | "open" | "closed" | "error";
