@@ -22,11 +22,7 @@ export class NotConversationMemberError extends Error {
 export async function createMessageIdempotent(db: Db, input: CreateMessageInput): Promise<{ message: MessageRow; created: boolean }> {
   const existing = await findMessageByClientId(db, input.sender_id, input.client_message_id);
   if (existing) {
-    const member = await db.queryOne<{ user_id: string }>(
-      "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?",
-      [existing.conversation_id, input.sender_id],
-    );
-    if (!member) throw new NotConversationMemberError();
+    // Replay: service validates requested-conversation membership and maps cross-conversation reuse to 409.
     return { message: existing, created: false };
   }
 
