@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.facetext.android.ui.inbox
 
 import androidx.compose.animation.AnimatedContent

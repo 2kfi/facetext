@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.facetext.android.ui.thread
 
 import android.content.ContentValues
@@ -487,6 +489,7 @@ private fun LivePillButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThemeDot(option: ThreadThemeId, selected: Boolean, onClick: () -> Unit) {
     val p = threadPalette(option)
@@ -681,7 +684,7 @@ private fun MessageBubble(
                 }
             }
 
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showBurst,
                 enter = scaleIn(initialScale = 0.4f) + fadeIn(),
                 exit = scaleOut(targetScale = 1.2f) + fadeOut(),
@@ -1075,7 +1078,7 @@ private fun ComposerBar(
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .animateContentSize(animationSpec = motionTween(180)),
     ) {
-        AnimatedVisibility(
+        androidx.compose.animation.AnimatedVisibility(
             visible = replyTo != null,
             enter = fadeIn(motionTween(120)) + scaleIn(initialScale = 0.96f, animationSpec = motionTween(150)),
             exit = fadeOut(motionTween(120)),
@@ -1117,7 +1120,7 @@ private fun ComposerBar(
         if (uploadError != null) {
             Text(uploadError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
         }
-        AnimatedVisibility(visible = uploading) {
+        androidx.compose.animation.AnimatedVisibility(visible = uploading) {
             Text("Uploading media...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
         }
 
