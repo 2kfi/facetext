@@ -13,6 +13,7 @@ import { handleConversations } from "./http/conversations.ts";
 import { handleNotes } from "./http/notes.ts";
 import { handleConversationMessages, handleMessages } from "./http/messages.ts";
 import { handleUsers } from "./http/users.ts";
+import { createRtcConfigHandler } from "./http/rtc.ts";
 import { sendError } from "./auth/http.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -22,6 +23,7 @@ const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 async function main(): Promise<void> {
   const db = openSqlite(DB_PATH);
   await migrate(db, migrationsDir);
+  const handleRtcConfig = createRtcConfigHandler(db, process.env);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -31,6 +33,7 @@ async function main(): Promise<void> {
       if (p === "/auth/login") return await handleAuthLogin(req, res, db);
       if (p === "/auth/logout") return await handleAuthLogout(req, res, db);
       if (p === "/me") return await handleMe(req, res, db);
+      if (p === "/rtc/config") return await handleRtcConfig(req, res);
       if (p === "/messages") return await handleMessages(req, res, db);
       const msgMatch = /^\/conversations\/([^/]+)\/messages$/.exec(p);
       if (msgMatch) return await handleConversationMessages(req, res, db, msgMatch[1]!);

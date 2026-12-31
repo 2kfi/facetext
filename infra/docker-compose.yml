@@ -1,0 +1,48 @@
+# FaceText local infra (Ticket 9). Dev-only defaults; do NOT use as-is in prod.
+# Secrets come from infra/.env (copy from .env.example). Never commit real secrets.
+#
+# Rotation (TURN credentials):
+#   1) Generate a new long random secret.
+#   2) Set TURN_SHARED_SECRET and COTURN_STATIC_AUTH_SECRET to the SAME new value.
+#   3) Restart coturn (and the server) so both use the new secret.
+#   4) Existing issued TURN creds expire naturally within TURN_CRED_TTL_SECONDS (default 3600).
+#      There is no credential revocation list; keep TTL short.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-facetext}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in infra/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-facetext_dev}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-facetext} -d ${POSTGRES_DB:-facetext_dev}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  coturn:
+    image: coturn/coturn:4.6.2
+    # Secret is injected via CLI arg from env; not baked into the committed config file.
+    command:
+      - "-c"
+      - "/etc/coturn/turnserver.conf"
+      - "--static-auth-secret=${COTURN_STATIC_AUTH_SECRET:?set COTURN_STATIC_AUTH_SECRET in infra/.env}"
+      - "--external-ip=${COTURN_EXTERNAL_IP:-127.0.0.1}"
+      - "--realm=${COTURN_REALM:-facetext.local}"
+    ports:
+      - "3478:3478/udp"   # STUN / TURN UDP
+      - "3478:3478/tcp"   # STUN / TURN TCP
+      - "5349:5349/tcp"   # TURN TLS (turns)
+      - "49160-49200:49160-49200/udp" # relay range (keep in sync with turnserver.conf)
+    volumes:
+      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+      # Mount real certs here for TURN TLS. Dev: use self-signed certs (see infra/coturn/certs/README.md).
+      - ./coturn/certs:/etc/coturn/certs:ro
+    restart: unless-stopped
+
+volumes:
+  pg_data:

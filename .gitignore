@@ -30,6 +30,9 @@ build/
 **/android/.gradle/
 *.iml
 
+# TLS private keys/certs (generate locally — see infra/coturn/certs/README.md)
+infra/coturn/certs/*.pem
+
 # OS / editor junk
 .DS_Store
 Thumbs.db
