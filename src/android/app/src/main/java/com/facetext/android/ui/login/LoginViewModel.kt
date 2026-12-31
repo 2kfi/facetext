@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.facetext.android.data.api.FaceTextApi
 import com.facetext.android.data.auth.TokenStore
 import com.facetext.android.data.model.LoginRequest
+import com.facetext.android.data.model.SignupRequest
 import com.facetext.android.data.model.UserDTO
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +60,30 @@ class LoginViewModel(
                 _state.update { it.copy(isLoading = false, error = "Network error. Check server URL and connection.") }
             } catch (_: Exception) {
                 _state.update { it.copy(isLoading = false, error = "Could not log in. Try again.") }
+            }
+        }
+    }
+
+    fun signup() {
+        val s = _state.value
+        if (s.isLoading || s.username.isBlank() || s.password.isBlank()) return
+        _state.update { it.copy(isLoading = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val res = api.signup(SignupRequest(username = s.username.trim(), password = s.password))
+                tokenStore.setToken(res.token)
+                _state.update { it.copy(isLoading = false, user = res.user, password = "") }
+            } catch (e: HttpException) {
+                val msg = when (e.code()) {
+                    409 -> "Username already taken."
+                    400 -> "Invalid username or password."
+                    else -> "Signup failed (${e.code()})."
+                }
+                _state.update { it.copy(isLoading = false, error = msg) }
+            } catch (_: IOException) {
+                _state.update { it.copy(isLoading = false, error = "Network error. Check server URL and connection.") }
+            } catch (_: Exception) {
+                _state.update { it.copy(isLoading = false, error = "Could not create account. Try again.") }
             }
         }
     }

@@ -176,9 +176,10 @@ fun LoginScreen(viewModel: LoginViewModel) {
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    val (createInteraction, createScale) = rememberPressScale(enabled = true)
+                    val (createInteraction, createScale) = rememberPressScale(enabled = canSubmit)
                     OutlinedButton(
-                        onClick = { /* no-op: account creation not available in this client */ },
+                        onClick = viewModel::signup,
+                        enabled = canSubmit,
                         interactionSource = createInteraction,
                         modifier = Modifier.fillMaxWidth().height(48.dp).pressScaleEffect(createScale),
                         shape = RoundedCornerShape(999.dp),
