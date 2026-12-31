@@ -90,7 +90,6 @@ async function main(): Promise<void> {
                   createdAt: m.createdAt,
                 },
               },
-              m.senderId,
             );
           },
         });
