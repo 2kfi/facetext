@@ -195,3 +195,30 @@ data class UsersResponse(val items: List<UserDTO>)
 
 @Serializable
 data class NoteResponse(val note: NoteDTO? = null)
+
+@Serializable
+data class CreateMediaIntentRequest(
+    val kind: MediaKind,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val conversationId: String? = null,
+)
+
+@Serializable
+data class MediaUploadInfo(
+    val url: String,
+    val method: String,
+    val headers: Map<String, String>? = null,
+    val expiresAt: String,
+)
+
+@Serializable
+data class CreateMediaIntentResponse(
+    val media: MediaDTO,
+    val upload: MediaUploadInfo,
+)
+
+@Serializable
+data class CompleteMediaResponse(
+    val media: MediaDTO,
+)

@@ -1,6 +1,19 @@
 package com.facetext.android.ui.thread
 
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -30,28 +44,39 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.facetext.android.data.api.MediaClient
+import com.facetext.android.data.api.PickedMedia
 import com.facetext.android.data.model.ConversationKind
 import com.facetext.android.data.model.MessageDTO
 import com.facetext.android.data.thread.ThreadThemeId
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ThreadScreen(
@@ -62,6 +87,21 @@ fun ThreadScreen(
     val state by viewModel.state.collectAsState()
     val listState = rememberLazyListState()
     var lastCount by remember { mutableIntStateOf(-1) }
+    val context = LocalContext.current
+
+    fun pickAndSend(uri: Uri?) {
+        if (uri == null) return
+        try {
+            val picked = viewModel.readPickedMedia(uri)
+            viewModel.sendMedia(picked)
+        } catch (_: Exception) {
+            viewModel.reportUploadError("Unsupported or unreadable file.")
+        }
+    }
+
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickAndSend(it) }
+    val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickAndSend(it) }
+    val pickVoice = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { pickAndSend(it) }
 
     // Scroll to bottom on first load and when a new message is appended.
     LaunchedEffect(state.loading, state.messages.size) {
@@ -141,12 +181,24 @@ fun ThreadScreen(
                         items(state.messages, key = { it.id }) { message ->
                             val isMine = message.senderId == state.myUserId
                             val replyTo = message.replyToMessageId?.let { id -> state.messages.firstOrNull { it.id == id } }
+                            val media = message.mediaId?.let { state.media[it] }
                             MessageBubble(
                                 message = message,
                                 isMine = isMine,
                                 replyPreview = replyPreview(replyTo, state.myUserId),
+                                media = media,
                                 palette = palette,
                                 onReply = { viewModel.setReplyTo(message) },
+                                onEnsureMedia = { message.mediaId?.let(viewModel::ensureMedia) },
+                                onDownloadMedia = { mediaId ->
+                                    val cached = viewModel.cachedMedia(mediaId)
+                                    if (cached == null) {
+                                        viewModel.ensureMedia(mediaId)
+                                        Toast.makeText(context, "Loading media...", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        saveMediaToDownloads(context, cached)
+                                    }
+                                },
                             )
                         }
                     }
@@ -166,13 +218,18 @@ fun ThreadScreen(
         ComposerBar(
             draft = state.draft,
             sending = state.sending,
+            uploading = state.uploading,
             sendError = state.sendError,
+            uploadError = state.uploadError,
             replyTo = state.replyTo,
             myUserId = state.myUserId,
             palette = palette,
             onDraftChange = viewModel::onDraftChange,
             onSend = viewModel::send,
             onClearReply = viewModel::clearReply,
+            onPickPhoto = { pickPhoto.launch(arrayOf("image/jpeg", "image/png", "image/webp")) },
+            onPickVideo = { pickVideo.launch(arrayOf("video/mp4", "video/webm", "video/quicktime")) },
+            onPickVoice = { pickVoice.launch(arrayOf("audio/*")) },
         )
     }
 }
@@ -273,8 +330,11 @@ private fun MessageBubble(
     message: MessageDTO,
     isMine: Boolean,
     replyPreview: String?,
+    media: MediaEntry?,
     palette: ThreadPalette,
     onReply: () -> Unit,
+    onEnsureMedia: () -> Unit,
+    onDownloadMedia: (String) -> Unit,
 ) {
     val bubbleColor = if (isMine) palette.ownBubble else palette.otherBubble
     val textColor = if (isMine) palette.ownText else palette.otherText
@@ -315,11 +375,22 @@ private fun MessageBubble(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
-                Text(
-                    text = message.body?.takeIf { it.isNotBlank() } ?: if (message.mediaId != null) "Media message" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = textColor,
-                )
+                val body = message.body?.takeIf { it.isNotBlank() }
+                if (body != null) {
+                    Text(text = body, style = MaterialTheme.typography.bodyMedium, color = textColor)
+                }
+                if (message.mediaId != null) {
+                    if (body != null) Spacer(Modifier.height(8.dp))
+                    MediaAttachment(
+                        mediaId = message.mediaId,
+                        entry = media,
+                        textColor = textColor,
+                        onEnsure = onEnsureMedia,
+                        onDownload = { onDownloadMedia(message.mediaId) },
+                    )
+                } else if (body == null) {
+                    Text(text = "", style = MaterialTheme.typography.bodyMedium, color = textColor)
+                }
             }
         }
         Spacer(Modifier.height(2.dp))
@@ -333,16 +404,213 @@ private fun MessageBubble(
 }
 
 @Composable
+private fun MediaAttachment(
+    mediaId: String,
+    entry: MediaEntry?,
+    textColor: Color,
+    onEnsure: () -> Unit,
+    onDownload: () -> Unit,
+) {
+    LaunchedEffect(mediaId) { onEnsure() }
+
+    val path = entry?.localPath
+    val mime = entry?.mimeType ?: ""
+    when {
+        entry?.loading == true -> {
+            Text("Loading media...", style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
+        }
+        entry?.error != null -> {
+            Column {
+                Text(entry.error, style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
+                TextButton(onClick = onEnsure) { Text("Retry") }
+            }
+        }
+        path == null -> {
+            Text("Media", style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
+        }
+        mime.startsWith("image/") -> {
+            ImageAttachment(path = path, textColor = textColor, onDownload = onDownload)
+        }
+        mime.startsWith("audio/") -> {
+            AudioAttachment(path = path, textColor = textColor, onDownload = onDownload)
+        }
+        mime.startsWith("video/") -> {
+            VideoAttachment(path = path, textColor = textColor, onDownload = onDownload)
+        }
+        else -> {
+            Column {
+                Text("Attachment", style = MaterialTheme.typography.bodySmall, color = textColor)
+                TextButton(onClick = onDownload) { Text("Download") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageAttachment(path: String, textColor: Color, onDownload: () -> Unit) {
+    val bitmap = remember(path) { decodeBitmap(path) }
+    Column {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "Photo message",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Text("Photo unavailable", style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
+        }
+        TextButton(onClick = onDownload) { Text("Download") }
+    }
+}
+
+@Composable
+private fun AudioAttachment(path: String, textColor: Color, onDownload: () -> Unit) {
+    var playing by remember(path) { mutableStateOf(false) }
+    var playerError by remember(path) { mutableStateOf<String?>(null) }
+    val player = remember(path) { MediaPlayer() }
+
+    DisposableEffect(path) {
+        onDispose {
+            runCatching { player.stop() }
+            runCatching { player.release() }
+        }
+    }
+
+    Column {
+        Text("Voice note", style = MaterialTheme.typography.labelMedium, color = textColor)
+        if (playerError != null) {
+            Text(playerError ?: "", style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = {
+                try {
+                    if (playing) {
+                        player.pause()
+                        playing = false
+                    } else {
+                        // Resume if prepared+paused, otherwise start fresh.
+                        val resumed = runCatching {
+                            player.start()
+                            true
+                        }.getOrDefault(false)
+                        if (!resumed) {
+                            player.reset()
+                            player.setDataSource(path)
+                            player.prepare()
+                            player.setOnCompletionListener { playing = false }
+                            player.start()
+                        }
+                        playing = true
+                        playerError = null
+                    }
+                } catch (_: Exception) {
+                    playing = false
+                    playerError = "Could not play audio."
+                }
+            }) { Text(if (playing) "Pause" else "Play") }
+            TextButton(onClick = onDownload) { Text("Download") }
+        }
+    }
+}
+
+@Composable
+private fun VideoAttachment(path: String, textColor: Color, onDownload: () -> Unit) {
+    var showPlayer by remember(path) { mutableStateOf(false) }
+    Column {
+        Text("Video message", style = MaterialTheme.typography.labelMedium, color = textColor)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { showPlayer = true }) { Text("Play video") }
+            TextButton(onClick = onDownload) { Text("Download") }
+        }
+    }
+    if (showPlayer) {
+        VideoPlayerDialog(path = path, onDismiss = { showPlayer = false })
+    }
+}
+
+@Composable
+private fun VideoPlayerDialog(path: String, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Video") },
+        text = {
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        setVideoPath(path)
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = false
+                            start()
+                        }
+                        setOnErrorListener { _, _, _ -> true } // show nothing; Close remains available
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(240.dp),
+                onRelease = { it.stopPlayback() },
+            )
+        },
+    )
+}
+
+private fun saveMediaToDownloads(context: Context, cached: Pair<File, String>?) {
+    if (cached == null) {
+        Toast.makeText(context, "Media not loaded yet.", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val (file, mimeType) = cached
+    try {
+        val name = "facetext-${file.name}"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FaceText")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create download.")
+            resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                ?: throw IllegalStateException("Could not write download.")
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            Toast.makeText(context, "Saved to Downloads/FaceText", Toast.LENGTH_SHORT).show()
+        } else {
+            // API 26-28: no WRITE_EXTERNAL_STORAGE permission; save to app-specific external dir.
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
+            val outFile = File(dir, name)
+            file.copyTo(outFile, overwrite = true)
+            Toast.makeText(context, "Saved to ${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+        }
+    } catch (_: Exception) {
+        Toast.makeText(context, "Could not save media.", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
 private fun ComposerBar(
     draft: String,
     sending: Boolean,
+    uploading: Boolean,
     sendError: String?,
+    uploadError: String?,
     replyTo: MessageDTO?,
     myUserId: String,
     palette: ThreadPalette,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onClearReply: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onPickVideo: () -> Unit,
+    onPickVoice: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -368,7 +636,8 @@ private fun ComposerBar(
                         color = palette.otherText,
                     )
                     Text(
-                        replyTo.body?.takeIf { it.isNotBlank() } ?: "Message",
+                        replyTo.body?.takeIf { it.isNotBlank() }
+                            ?: if (replyTo.mediaId != null) "Media" else "Message",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.otherText.copy(alpha = 0.85f),
                         maxLines = 1,
@@ -379,12 +648,21 @@ private fun ComposerBar(
             }
         }
         if (sendError != null) {
-            Text(
-                sendError,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(bottom = 6.dp),
-            )
+            Text(sendError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
+        }
+        if (uploadError != null) {
+            Text(uploadError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
+        }
+        if (uploading) {
+            Text("Uploading media...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TextButton(onClick = onPickPhoto, enabled = !uploading && !sending) { Text("Photo") }
+            TextButton(onClick = onPickVideo, enabled = !uploading && !sending) { Text("Video") }
+            TextButton(onClick = onPickVoice, enabled = !uploading && !sending) { Text("Audio") }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -401,7 +679,7 @@ private fun ComposerBar(
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = onSend,
-                enabled = draft.trim().isNotEmpty() && !sending,
+                enabled = draft.trim().isNotEmpty() && !sending && !uploading,
             ) {
                 Text(if (sending) "Sending" else "Send")
             }
@@ -474,7 +752,8 @@ private fun threadPalette(theme: ThreadThemeId): ThreadPalette {
 private fun replyPreview(message: MessageDTO?, myUserId: String): String? {
     if (message == null) return null
     val who = if (message.senderId == myUserId) "You" else "Reply"
-    val body = message.body?.takeIf { it.isNotBlank() } ?: "Message"
+    val body = message.body?.takeIf { it.isNotBlank() }
+        ?: if (message.mediaId != null) "Media" else "Message"
     return "$who: $body"
 }
 
@@ -484,6 +763,16 @@ private fun initials(label: String): String {
     val second = parts.getOrNull(1)?.firstOrNull()?.uppercaseChar()?.toString()
         ?: parts.getOrNull(0)?.drop(1)?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
     return first + second
+}
+
+private fun decodeBitmap(path: String, maxPx: Int = 1280): android.graphics.Bitmap? {
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while ((bounds.outWidth / sample) > maxPx || (bounds.outHeight / sample) > maxPx) sample *= 2
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull()
 }
 
 private fun formatMessageTime(iso: String): String {

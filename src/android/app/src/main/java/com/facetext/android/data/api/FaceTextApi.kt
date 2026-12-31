@@ -1,10 +1,13 @@
 package com.facetext.android.data.api
 
 import com.facetext.android.data.model.AuthResponse
+import com.facetext.android.data.model.CompleteMediaResponse
 import com.facetext.android.data.model.ConversationListResponse
 import com.facetext.android.data.model.ConversationResponse
 import com.facetext.android.data.model.CreateDmRequest
 import com.facetext.android.data.model.CreateGroupRequest
+import com.facetext.android.data.model.CreateMediaIntentRequest
+import com.facetext.android.data.model.CreateMediaIntentResponse
 import com.facetext.android.data.model.CreateNoteRequest
 import com.facetext.android.data.model.CursorPage
 import com.facetext.android.data.model.LoginRequest
@@ -80,4 +83,10 @@ interface FaceTextApi {
         @Path("id") conversationId: String,
         @Body body: MarkReadRequest = MarkReadRequest(),
     ): Response<Unit>
+
+    @POST("media/intents")
+    suspend fun createMediaIntent(@Body body: CreateMediaIntentRequest): CreateMediaIntentResponse
+
+    @POST("media/{id}/complete")
+    suspend fun completeMedia(@Path("id") mediaId: String): CompleteMediaResponse
 }

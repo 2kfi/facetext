@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.facetext.android.data.api.FaceTextApi
+import com.facetext.android.data.api.MediaClient
 import com.facetext.android.data.model.ConversationKind
 import com.facetext.android.data.model.UserDTO
 import com.facetext.android.data.thread.ThreadThemeStore
@@ -54,6 +55,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 fun InboxScreen(
     viewModel: InboxViewModel,
     api: FaceTextApi,
+    mediaClient: MediaClient,
     themeStore: ThreadThemeStore,
     myUserId: String,
     onLogout: () -> Unit,
@@ -72,7 +74,7 @@ fun InboxScreen(
         }
         val threadVm: ThreadViewModel = viewModel(
             key = "thread-${selected.conversation.id}-$myUserId",
-            factory = ThreadViewModel.factory(api, themeStore, meta, myUserId),
+            factory = ThreadViewModel.factory(api, mediaClient, themeStore, meta, myUserId),
         )
         ThreadScreen(
             viewModel = threadVm,
