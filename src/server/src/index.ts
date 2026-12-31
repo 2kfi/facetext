@@ -1,0 +1,50 @@
+/**
+ * PROVISIONAL server entry (Ticket 5). Mounts auth routes only.
+ * Later tickets extend this under Chief integration — keep changes minimal and coordinated.
+ */
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { openSqlite } from "./db/adapters/sqlite.ts";
+import { migrate } from "./db/migrate.ts";
+import { handleAuthLogin, handleAuthLogout, handleAuthSignup } from "./http/auth.ts";
+import { handleMe } from "./http/me.ts";
+import { sendError } from "./auth/http.ts";
+
+const PORT = Number(process.env.PORT ?? 3000);
+const DB_PATH = process.env.DB_PATH ?? path.join(process.cwd(), "facetext.dev.sqlite");
+const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../migrations");
+
+async function main(): Promise<void> {
+  const db = openSqlite(DB_PATH);
+  await migrate(db, migrationsDir);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+      const p = url.pathname;
+      if (p === "/auth/signup") return await handleAuthSignup(req, res, db);
+      if (p === "/auth/login") return await handleAuthLogin(req, res, db);
+      if (p === "/auth/logout") return await handleAuthLogout(req, res, db);
+      if (p === "/me") return await handleMe(req, res, db);
+      sendError(res, 404, { code: "not_found", message: "Not found." });
+    } catch {
+      // Do not leak internals or secrets.
+      if (!res.headersSent) sendError(res, 500, { code: "internal_error", message: "Internal server error." });
+      else res.end();
+    }
+  });
+
+  server.listen(PORT, () => {
+    // eslint-disable-next-line no-console
+    console.log(`facetext server (auth-only provisional) listening on :${PORT}`);
+  });
+}
+
+main().catch((e) => {
+  // eslint-disable-next-line no-console
+  console.error("server failed to start");
+  // eslint-disable-next-line no-console
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(1);
+});

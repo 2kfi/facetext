@@ -122,6 +122,32 @@ export interface SetReactionRequest {
   emoji: string;
 }
 
+// --- auth (Ticket 5; promoted from server/web local stopgaps by Chief integration) ---
+export interface SignupRequest {
+  username: string;
+  password: string;
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface AuthResponse {
+  user: UserDTO;
+  token: string; // opaque bearer token; only its SHA-256 hash is stored server-side
+  expiresAt: IsoDateTime;
+}
+
+export interface UpdateMeRequest {
+  avatarMediaId?: Uuid | null; // reference to media_assets.id; URL resolution is Ticket 10
+  displayName?: string | null;
+}
+
+export interface MeResponse {
+  user: UserDTO;
+}
+
 // --- runtime type guards (cheap, hand-rolled) ---
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);

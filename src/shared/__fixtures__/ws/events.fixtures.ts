@@ -13,7 +13,7 @@ import type {
   SignalIceEvent,
   SignalOfferEvent,
   WsEvent,
-} from "../../ws-events";
+} from "../../ws-events.ts";
 
 export const presenceUpdateFixture: PresenceUpdateEvent = {
   type: "presence:update",

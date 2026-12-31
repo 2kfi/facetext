@@ -16,7 +16,7 @@
  *
  * IDs are UUID strings. Timestamps are ISO-8601 UTC strings.
  */
-import type { LiveSessionEndReason } from "./live-session";
+import type { LiveSessionEndReason } from "./live-session.ts";
 
 export type WsEnvelope<TType extends string, TPayload> = {
   type: TType;

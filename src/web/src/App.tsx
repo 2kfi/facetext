@@ -3,7 +3,7 @@ import { AuthScreen } from "./auth/AuthScreen";
 import { HomeScreen } from "./screens/HomeScreen";
 import { getMe } from "./api/client";
 import type { UserDTO } from "../../shared/api";
-import type { AuthResponse } from "./api/auth-types";
+import type { AuthResponse } from "../../shared/api";
 
 type View = "loading" | "auth" | "home";
 
@@ -16,7 +16,7 @@ export function App() {
     getMe()
       .then((me) => {
         if (cancelled) return;
-        setUser(me);
+        setUser(me.user);
         setView("home");
       })
       .catch(() => {

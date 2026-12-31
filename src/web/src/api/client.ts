@@ -1,6 +1,6 @@
 import type { ErrorEnvelope, UserDTO } from "../../../shared/api";
 import { isErrorEnvelope } from "../../../shared/api";
-import type { AuthResponse, LoginRequest, PatchMeRequest, SignupRequest } from "./auth-types";
+import type { AuthResponse, LoginRequest, MeResponse, SignupRequest, UpdateMeRequest } from "../../../shared/api";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000").replace(
   /\/$/,
@@ -82,12 +82,12 @@ export function login(input: LoginRequest): Promise<AuthResponse> {
   });
 }
 
-export function getMe(): Promise<UserDTO> {
-  return request<UserDTO>("/me");
+export function getMe(): Promise<MeResponse> {
+  return request<MeResponse>("/me");
 }
 
-export function patchMe(input: PatchMeRequest): Promise<UserDTO> {
-  return request<UserDTO>("/me", {
+export function patchMe(input: UpdateMeRequest): Promise<MeResponse> {
+  return request<MeResponse>("/me", {
     method: "PATCH",
     body: JSON.stringify(input),
   });

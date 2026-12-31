@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { ApiClientError, login, setAuthToken, signup } from "../api/client";
-import type { AuthResponse } from "../api/auth-types";
+import type { AuthResponse } from "../../../shared/api";
 
 type Mode = "login" | "signup";
 

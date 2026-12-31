@@ -1,6 +1,6 @@
-import type { RtcConfig } from "../../rtc-config";
-import { LIVE_SESSION_MAX_PARTICIPANTS } from "../../live-session";
-import type { LiveSessionEndReason, LiveSessionState } from "../../live-session";
+import type { RtcConfig } from "../../rtc-config.ts";
+import { LIVE_SESSION_MAX_PARTICIPANTS } from "../../live-session.ts";
+import type { LiveSessionEndReason, LiveSessionState } from "../../live-session.ts";
 
 export const rtcConfigFixture: RtcConfig = {
   iceServers: [

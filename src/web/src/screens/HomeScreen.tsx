@@ -20,7 +20,7 @@ export function HomeScreen({ user, onSignOut }: Props) {
     let cancelled = false;
     getMe()
       .then((fresh) => {
-        if (!cancelled) setMe(fresh);
+        if (!cancelled) setMe(fresh.user);
       })
       .catch(() => {
         // Keep the session user; server may be unavailable.

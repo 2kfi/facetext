@@ -15,16 +15,16 @@ class SqliteTx implements Db {
   }
 
   async query<T = Row>(sql: string, params: SqlParams = []): Promise<T[]> {
-    return this.db.prepare(sql).all(...(params as unknown[])) as unknown as T[];
+    return this.db.prepare(sql).all(...(params as Array<string | number | null>)) as unknown as T[];
   }
 
   async queryOne<T = Row>(sql: string, params: SqlParams = []): Promise<T | null> {
-    const row = this.db.prepare(sql).get(...(params as unknown[])) as unknown as T | undefined;
+    const row = this.db.prepare(sql).get(...(params as Array<string | number | null>)) as unknown as T | undefined;
     return row ?? null;
   }
 
   async run(sql: string, params: SqlParams = []): Promise<{ changes: number }> {
-    const r = this.db.prepare(sql).run(...(params as unknown[]));
+    const r = this.db.prepare(sql).run(...(params as Array<string | number | null>));
     return { changes: Number(r.changes) };
   }
 
@@ -53,16 +53,16 @@ export class SqliteAdapter implements Db {
   }
 
   async query<T = Row>(sql: string, params: SqlParams = []): Promise<T[]> {
-    return this.db.prepare(sql).all(...(params as unknown[])) as unknown as T[];
+    return this.db.prepare(sql).all(...(params as Array<string | number | null>)) as unknown as T[];
   }
 
   async queryOne<T = Row>(sql: string, params: SqlParams = []): Promise<T | null> {
-    const row = this.db.prepare(sql).get(...(params as unknown[])) as unknown as T | undefined;
+    const row = this.db.prepare(sql).get(...(params as Array<string | number | null>)) as unknown as T | undefined;
     return row ?? null;
   }
 
   async run(sql: string, params: SqlParams = []): Promise<{ changes: number }> {
-    const r = this.db.prepare(sql).run(...(params as unknown[]));
+    const r = this.db.prepare(sql).run(...(params as Array<string | number | null>));
     return { changes: Number(r.changes) };
   }
 
