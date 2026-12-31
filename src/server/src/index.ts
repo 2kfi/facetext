@@ -11,6 +11,7 @@ import { handleAuthLogin, handleAuthLogout, handleAuthSignup } from "./http/auth
 import { handleMe } from "./http/me.ts";
 import { handleConversations } from "./http/conversations.ts";
 import { handleNotes } from "./http/notes.ts";
+import { handleConversationMessages, handleMessages } from "./http/messages.ts";
 import { sendError } from "./auth/http.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -29,6 +30,9 @@ async function main(): Promise<void> {
       if (p === "/auth/login") return await handleAuthLogin(req, res, db);
       if (p === "/auth/logout") return await handleAuthLogout(req, res, db);
       if (p === "/me") return await handleMe(req, res, db);
+      if (p === "/messages") return await handleMessages(req, res, db);
+      const msgMatch = /^\/conversations\/([^/]+)\/messages$/.exec(p);
+      if (msgMatch) return await handleConversationMessages(req, res, db, msgMatch[1]!);
       if (await handleConversations(req, res, db, url)) return;
       if (await handleNotes(req, res, db, url)) return;
       sendError(res, 404, { code: "not_found", message: "Not found." });
