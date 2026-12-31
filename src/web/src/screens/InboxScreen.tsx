@@ -590,6 +590,11 @@ export function InboxScreen({ user, onSignOut }: Props) {
                   ? presenceByConv[selected.conversation.id]?.[selected.otherUserId] === "online"
                   : false
               }
+              groupPeerUserIds={selected.members.map((m) => m.userId).filter((id) => id !== me.id)}
+              onlinePeerUserIds={Object.entries(presenceByConv[selected.conversation.id] ?? {})
+                .filter(([, st]) => st === "online")
+                .map(([id]) => id)
+                .filter((id) => id !== me.id)}
             />
           ) : (
             <>

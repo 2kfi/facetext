@@ -39,6 +39,10 @@ type Props = {
   ws: WsClient;
   peerUserId: string | null;
   peerPresent: boolean;
+  /** Group live: other member IDs in this conversation (excluding me). */
+  groupPeerUserIds?: string[];
+  /** Group live: which of groupPeerUserIds are currently online/present. */
+  onlinePeerUserIds?: string[];
 };
 
 type LivePhase = "idle" | "outgoing" | "incoming" | "connecting" | "live";
@@ -231,6 +235,8 @@ export function ThreadScreen({
   ws,
   peerUserId,
   peerPresent,
+  groupPeerUserIds,
+  onlinePeerUserIds,
 }: Props) {
   const [messages, setMessages] = useState<MessageDTO[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -257,26 +263,30 @@ export function ThreadScreen({
   const voiceInputRef = useRef<HTMLInputElement | null>(null);
   const shouldStickToBottomRef = useRef(true);
 
-  // --- Live (1:1 video-only) state ---
+  // --- Live (video-only) state; supports 1:1 and group mesh (<=6 participants total) ---
   const [livePhase, setLivePhase] = useState<LivePhase>("idle");
   const [incomingInvite, setIncomingInvite] = useState<IncomingInvite | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
-  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [remoteTiles, setRemoteTiles] = useState<Array<{ peerId: string; stream: MediaStream }>>([]);
+  const hasRemoteVideo = remoteTiles.length > 0;
+  function setHasRemoteVideoCompat(_v: boolean) { /* remoteTiles is the source of truth */ }
   const livePhaseRef = useRef<LivePhase>("idle");
   const sessionIdRef = useRef<string | null>(null);
-  const peerIdRef = useRef<string | null>(null);
-  const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
-  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const offererRef = useRef(false);
-  const iceRestartingRef = useRef(false);
+  const peerStatesRef = useRef<Map<string, {
+    pc: RTCPeerConnection | null;
+    dc: RTCDataChannel | null;
+    pendingIce: RTCIceCandidateInit[];
+    iceRestarting: boolean;
+    offerer: boolean;
+  }>>(new Map());
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const offererRefWasInviterRef = useRef(false);
 
   // --- Ephemeral drafts + live reactions (Ticket 15, never persisted/logged) ---
   const [peerDrafts, setPeerDrafts] = useState<Record<string, PeerDraft>>({});
   const [liveReactions, setLiveReactions] = useState<LiveReactionBurst[]>([]);
-  const dcRef = useRef<RTCDataChannel | null>(null);
   const localDraftSeqRef = useRef(0);
   const draftThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDraftSentRef = useRef<string | null>(null);
@@ -286,6 +296,69 @@ export function ThreadScreen({
   function setPhase(next: LivePhase) {
     livePhaseRef.current = next;
     setLivePhase(next);
+  }
+
+  function getOrCreatePeerState(peerId: string) {
+    let st = peerStatesRef.current.get(peerId);
+    if (!st) {
+      st = { pc: null, dc: null, pendingIce: [], iceRestarting: false, offerer: false };
+      peerStatesRef.current.set(peerId, st);
+    }
+    return st;
+  }
+
+  function setRemoteStream(peerId: string, stream: MediaStream) {
+    remoteStreamsRef.current.set(peerId, stream);
+    setRemoteTiles(Array.from(remoteStreamsRef.current.entries()).map(([id, s]) => ({ peerId: id, stream: s })));
+  }
+
+  function removeRemoteStream(peerId: string) {
+    remoteStreamsRef.current.delete(peerId);
+    setRemoteTiles(Array.from(remoteStreamsRef.current.entries()).map(([id, s]) => ({ peerId: id, stream: s })));
+  }
+
+  function closePeer(peerId: string) {
+    const st = peerStatesRef.current.get(peerId);
+    if (!st) return;
+    if (st.dc) {
+      st.dc.onmessage = null; st.dc.onclose = null; st.dc.onerror = null;
+      try { st.dc.close(); } catch { /* ignore */ }
+      st.dc = null;
+    }
+    if (st.pc) {
+      st.pc.onicecandidate = null; st.pc.ontrack = null; st.pc.oniceconnectionstatechange = null;
+      st.pc.onconnectionstatechange = null; st.pc.ondatachannel = null;
+      try { st.pc.close(); } catch { /* ignore */ }
+      st.pc = null;
+    }
+    st.pendingIce = [];
+    st.iceRestarting = false;
+    peerStatesRef.current.delete(peerId);
+    removeRemoteStream(peerId);
+  }
+
+  function closeAllPeers() {
+    for (const peerId of Array.from(peerStatesRef.current.keys())) closePeer(peerId);
+    peerStatesRef.current.clear();
+    remoteStreamsRef.current.clear();
+    setRemoteTiles([]);
+  }
+
+  // Deterministic mesh offerer rule to avoid glare: lower userId offers to higher userId.
+  function shouldOfferTo(peerId: string): boolean {
+    return me.id < peerId;
+  }
+
+  const isGroup = conversation.kind === "group";
+  const callPeerIds = (isGroup ? (groupPeerUserIds ?? members.map((m) => m.userId).filter((id) => id !== me.id)) : (peerUserId ? [peerUserId] : []))
+    .filter((id) => id && id !== me.id);
+  const callPeerIdsKey = callPeerIds.slice().sort().join(",");
+  const onlinePeerIds = isGroup ? (onlinePeerUserIds ?? []) : (peerUserId && peerPresent ? [peerUserId] : []);
+  const anyPeerPresent = onlinePeerIds.some((id) => id !== me.id);
+
+  function sendToAllPeers(event: WsEvent) {
+    // WS relay is the reliable multi-peer path (server relays by toUserId for signals; ephemeral/lifecycle are session-scoped).
+    ws.send(event);
   }
 
   function clearDraftThrottle() {
@@ -354,22 +427,21 @@ export function ThreadScreen({
   function sendEphemeral(event: Record<string, unknown>): boolean {
     const sid = sessionIdRef.current;
     if (!sid || !canSendEphemeral()) return false;
-    // Primary: DataChannel when open.
-    const dc = dcRef.current;
-    if (dc && dc.readyState === "open") {
-      try {
-        dc.send(JSON.stringify(event));
-        return true;
-      } catch {
-        // fall through to WS fallback
+    // Primary: DataChannel when open (best-effort to each peer). Also send via WS fallback
+    // so peers without an open DC (or in group mesh) still receive it.
+    let sentDc = false;
+    for (const st of peerStatesRef.current.values()) {
+      const dc = st.dc;
+      if (dc && dc.readyState === "open") {
+        try { dc.send(JSON.stringify(event)); sentDc = true; } catch { /* ignore */ }
       }
     }
-    // Fallback: WS relay only during active session.
+    // WS relay fallback/broadcast for active session (server relays to session participants).
     try {
       ws.send(event as unknown as WsEvent);
       return true;
     } catch {
-      return false;
+      return sentDc;
     }
   }
 
@@ -393,9 +465,11 @@ export function ThreadScreen({
       senderId: me.id,
       reason,
     };
-    const dc = dcRef.current;
-    if (dc && dc.readyState === "open") {
-      try { dc.send(JSON.stringify(event)); return; } catch { /* fall through */ }
+    for (const st of peerStatesRef.current.values()) {
+      const dc = st.dc;
+      if (dc && dc.readyState === "open") {
+        try { dc.send(JSON.stringify(event)); } catch { /* fall through */ }
+      }
     }
     try { ws.send(event as unknown as WsEvent); } catch { /* best effort */ }
   }
@@ -463,12 +537,12 @@ export function ThreadScreen({
     }
   }
 
-  function attachDataChannel(channel: RTCDataChannel) {
-    // Replace any previous channel.
-    if (dcRef.current && dcRef.current !== channel) {
-      try { dcRef.current.close(); } catch { /* ignore */ }
+  function attachDataChannel(peerId: string, channel: RTCDataChannel) {
+    const st = getOrCreatePeerState(peerId);
+    if (st.dc && st.dc !== channel) {
+      try { st.dc.close(); } catch { /* ignore */ }
     }
-    dcRef.current = channel;
+    st.dc = channel;
     channel.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
       try {
@@ -479,10 +553,12 @@ export function ThreadScreen({
       }
     };
     channel.onclose = () => {
-      if (dcRef.current === channel) dcRef.current = null;
+      const cur = peerStatesRef.current.get(peerId);
+      if (cur && cur.dc === channel) cur.dc = null;
     };
     channel.onerror = () => {
-      if (dcRef.current === channel) dcRef.current = null;
+      const cur = peerStatesRef.current.get(peerId);
+      if (cur && cur.dc === channel) cur.dc = null;
     };
   }
 
@@ -831,31 +907,10 @@ export function ThreadScreen({
     localStreamRef.current = null;
     const localEl = localVideoRef.current;
     if (localEl) localEl.srcObject = null;
-    const remoteEl = remoteVideoRef.current;
-    if (remoteEl) remoteEl.srcObject = null;
   }
 
   function closePc() {
-    const pc = pcRef.current;
-    if (pc) {
-      pc.onicecandidate = null;
-      pc.ontrack = null;
-      pc.oniceconnectionstatechange = null;
-      pc.onconnectionstatechange = null;
-      pc.ondatachannel = null;
-      try { pc.close(); } catch { /* ignore */ }
-    }
-    pcRef.current = null;
-    const dc = dcRef.current;
-    if (dc) {
-      dc.onmessage = null;
-      dc.onclose = null;
-      dc.onerror = null;
-      try { dc.close(); } catch { /* ignore */ }
-    }
-    dcRef.current = null;
-    pendingIceRef.current = [];
-    iceRestartingRef.current = false;
+    closeAllPeers();
   }
 
   function resetEphemeralState() {
@@ -867,12 +922,10 @@ export function ThreadScreen({
   }
 
   function cleanupLive(resetPhase: boolean) {
-    closePc();
+    closeAllPeers();
     stopLiveMedia();
     sessionIdRef.current = null;
-    peerIdRef.current = null;
-    offererRef.current = false;
-    setHasRemoteVideo(false);
+    offererRefWasInviterRef.current = false;
     setIncomingInvite(null);
     resetEphemeralState();
     if (resetPhase) setPhase("idle");
@@ -880,11 +933,10 @@ export function ThreadScreen({
 
   function endLiveSession(reason: "ended-by-user" | "declined" | "cancelled" | "error") {
     const sid = sessionIdRef.current;
-    const peer = peerIdRef.current ?? peerUserId;
     // Ephemeral: clear own ghost draft before teardown (never persisted/logged).
     sendDraftClear("session-ended");
     // Send live:end when we have an active/known session (best-effort).
-    if (sid && (livePhaseRef.current !== "idle" || reason !== "ended-by-user")) {
+    if (sid) {
       try {
         ws.send({
           type: "live:end",
@@ -896,23 +948,12 @@ export function ThreadScreen({
       } catch {
         // WS may be disconnected; local cleanup still runs.
       }
-    } else if (sid && peer) {
-      try {
-        ws.send({
-          type: "live:end",
-          conversationId: conversation.id,
-          sessionId: sid,
-          fromUserId: me.id,
-          reason,
-        });
-      } catch {
-        /* ignore */
-      }
     }
     cleanupLive(true);
   }
 
   async function startLocalVideo(): Promise<MediaStream> {
+    if (localStreamRef.current) return localStreamRef.current;
     // VIDEO-ONLY INVARIANT (Ticket 14): never request microphone permission and never add audio tracks.
     // Camera-only live mode: constraints set audio=false; never enable audio capture or attach audio tracks.
     const constraints: MediaStreamConstraints = { video: true, audio: false };
@@ -945,31 +986,36 @@ export function ThreadScreen({
     }
 
     const pc = new RTCPeerConnection({ iceServers });
-    pcRef.current = pc;
-    peerIdRef.current = peerId;
-    sessionIdRef.current = sessionId;
-    offererRef.current = isOfferer;
+    const st = getOrCreatePeerState(peerId);
+    // Close any previous pc for this peer.
+    if (st.pc && st.pc !== pc) {
+      try { st.pc.close(); } catch { /* ignore */ }
+    }
+    st.pc = pc;
+    st.offerer = isOfferer;
+    st.pendingIce = [];
+    st.iceRestarting = false;
 
     // Ephemeral transport: DataChannel primary, WS relay fallback (Ticket 15).
     pc.ondatachannel = (ev) => {
       if (ev.channel.label === EPHEMERAL_DC_LABEL) {
-        attachDataChannel(ev.channel);
+        attachDataChannel(peerId, ev.channel);
       }
     };
     if (isOfferer) {
       const dc = pc.createDataChannel(EPHEMERAL_DC_LABEL, { ordered: true });
-      attachDataChannel(dc);
+      attachDataChannel(peerId, dc);
     }
 
     pc.onicecandidate = (ev) => {
-      if (!ev.candidate || !sessionIdRef.current || !peerIdRef.current) return;
+      if (!ev.candidate || !sessionIdRef.current) return;
       try {
         ws.send({
           type: "signal:ice",
           conversationId: conversation.id,
           sessionId: sessionIdRef.current,
           fromUserId: me.id,
-          toUserId: peerIdRef.current,
+          toUserId: peerId,
           candidate: {
             candidate: ev.candidate.candidate,
             sdpMid: ev.candidate.sdpMid,
@@ -984,26 +1030,23 @@ export function ThreadScreen({
 
     pc.ontrack = (ev) => {
       const [stream] = ev.streams;
-      const remoteEl = remoteVideoRef.current;
-      if (remoteEl) {
-        remoteEl.srcObject = stream ?? new MediaStream([ev.track]);
-        void remoteEl.play().catch(() => {});
-      }
-      setHasRemoteVideo(true);
+      const resolved = stream ?? new MediaStream([ev.track]);
+      setRemoteStream(peerId, resolved);
+      setHasRemoteVideoCompat(true);
       if (livePhaseRef.current === "connecting" || livePhaseRef.current === "outgoing") {
         setPhase("live");
       }
     };
 
     pc.oniceconnectionstatechange = () => {
-      const st = pc.iceConnectionState;
-      if (st === "connected" || st === "completed") {
-        iceRestartingRef.current = false;
+      const iceState = pc.iceConnectionState;
+      if (iceState === "connected" || iceState === "completed") {
+        st.iceRestarting = false;
         if (livePhaseRef.current === "connecting") setPhase("live");
-      } else if (st === "disconnected" || st === "failed") {
+      } else if (iceState === "disconnected" || iceState === "failed") {
         // Best-effort ICE restart within reconnect grace window (offerer only).
-        if (offererRef.current && sessionIdRef.current && peerIdRef.current && !iceRestartingRef.current) {
-          iceRestartingRef.current = true;
+        if (st.offerer && sessionIdRef.current && !st.iceRestarting) {
+          st.iceRestarting = true;
           void (async () => {
             try {
               const offer = await pc.createOffer({ iceRestart: true });
@@ -1013,7 +1056,7 @@ export function ThreadScreen({
                 conversationId: conversation.id,
                 sessionId: sessionIdRef.current as string,
                 fromUserId: me.id,
-                toUserId: peerIdRef.current as string,
+                toUserId: peerId,
                 sdp: { type: "offer", sdp: offer.sdp ?? "" },
               });
             } catch {
@@ -1024,11 +1067,20 @@ export function ThreadScreen({
       }
     };
 
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+        removeRemoteStream(peerId);
+        // Keep session alive while other peers may still be connected.
+      }
+    };
+
     return pc;
   }
 
-  async function flushPendingIce(pc: RTCPeerConnection) {
-    const queued = pendingIceRef.current.splice(0, pendingIceRef.current.length);
+  async function flushPendingIce(pc: RTCPeerConnection, peerId: string) {
+    const st = peerStatesRef.current.get(peerId);
+    if (!st) return;
+    const queued = st.pendingIce.splice(0, st.pendingIce.length);
     for (const c of queued) {
       try {
         await pc.addIceCandidate(c);
@@ -1037,15 +1089,37 @@ export function ThreadScreen({
       }
     }
   }
+
+  async function ensurePeerOffer(peerId: string) {
+    const sid = sessionIdRef.current;
+    if (!sid || !peerId || peerId === me.id) return;
+    const existing = peerStatesRef.current.get(peerId);
+    if (existing?.pc && (existing.pc.signalingState !== "closed")) return;
+    const stream = await startLocalVideo();
+    const pc = await makePc(peerId, sid, true);
+    for (const track of stream.getVideoTracks()) {
+      if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, stream);
+    }
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    ws.send({
+      type: "signal:offer",
+      conversationId: conversation.id,
+      sessionId: sid,
+      fromUserId: me.id,
+      toUserId: peerId,
+      sdp: { type: "offer", sdp: offer.sdp ?? "" },
+    });
+  }
+
   async function startOutgoingCall() {
-    if (!peerUserId || !peerPresent) return;
+    if (callPeerIds.length === 0) return;
+    if (!anyPeerPresent) return;
     if (livePhaseRef.current !== "idle") return;
     setLiveError(null);
     const sessionId = crypto.randomUUID();
     sessionIdRef.current = sessionId;
-    peerIdRef.current = peerUserId;
-    offererRef.current = true;
-    setIncomingInvite(null);
+    offererRefWasInviterRef.current = true;
     resetEphemeralState();
     setPhase("outgoing");
     try {
@@ -1054,7 +1128,7 @@ export function ThreadScreen({
         conversationId: conversation.id,
         sessionId,
         fromUserId: me.id,
-        toUserIds: [peerUserId],
+        toUserIds: callPeerIds,
       });
     } catch (err) {
       setLiveError(errorMessage(err));
@@ -1067,14 +1141,16 @@ export function ThreadScreen({
     if (!inv) return;
     if (livePhaseRef.current !== "incoming") return;
     setLiveError(null);
+    offererRefWasInviterRef.current = false;
     resetEphemeralState();
     setPhase("connecting");
     try {
       const stream = await startLocalVideo();
-      const pc = await makePc(inv.fromUserId, inv.sessionId, false);
-      for (const track of stream.getVideoTracks()) {
-        pc.addTrack(track, stream);
-      }
+      // Create a placeholder peer state for the inviter; the inviter's offer will arrive and be answered.
+      getOrCreatePeerState(inv.fromUserId);
+      // Also prime local tracks so when offers arrive we can answer with video.
+      // (PCs are created per incoming offer; we just ensure camera is ready.)
+      void stream; // camera warmed
       // Accept tells server we are a participant so signaling relay is authorized.
       ws.send({
         type: "live:accept",
@@ -1145,8 +1221,8 @@ export function ThreadScreen({
           } catch { /* ignore */ }
           return;
         }
-        peerIdRef.current = event.fromUserId;
         sessionIdRef.current = event.sessionId;
+        getOrCreatePeerState(event.fromUserId);
         setIncomingInvite({ sessionId: event.sessionId, fromUserId: event.fromUserId });
         setLiveError(null);
         setPhase("incoming");
@@ -1157,31 +1233,27 @@ export function ThreadScreen({
         if (event.conversationId !== conversation.id) return;
         if (event.sessionId !== sessionIdRef.current) return;
         if (event.fromUserId === me.id) return;
-        // Caller side: peer accepted our invite -> create PC + offer.
-        if (livePhaseRef.current === "outgoing" && offererRef.current) {
-          void (async () => {
-            try {
-              setPhase("connecting");
-              const stream = await startLocalVideo();
-              const pc = await makePc(event.fromUserId, event.sessionId, true);
-              for (const track of stream.getVideoTracks()) {
-                pc.addTrack(track, stream);
+
+        const from = event.fromUserId;
+
+        // Inviter side: peer accepted our invite -> create PC + offer to them.
+        if (livePhaseRef.current === "outgoing" || (livePhaseRef.current !== "idle" && sessionIdRef.current)) {
+          // If we are the inviter (outgoing) or already in-session, connect to the accepting peer.
+          // Deterministic rule: lower userId offers to avoid glare in mesh.
+          const weAreInviter = livePhaseRef.current === "outgoing" || (offererRefWasInviterRef.current === true);
+          const shouldOffer = weAreInviter ? true : shouldOfferTo(from);
+          if (shouldOffer) {
+            void (async () => {
+              try {
+                if (livePhaseRef.current === "outgoing") setPhase("connecting");
+                await ensurePeerOffer(from);
+              } catch (err) {
+                setLiveError(errorMessage(err));
+                // Don't end whole session for one peer failure in group.
+                if (!isGroup) endLiveSession("error");
               }
-              const offer = await pc.createOffer();
-              await pc.setLocalDescription(offer);
-              ws.send({
-                type: "signal:offer",
-                conversationId: conversation.id,
-                sessionId: event.sessionId,
-                fromUserId: me.id,
-                toUserId: event.fromUserId,
-                sdp: { type: "offer", sdp: offer.sdp ?? "" },
-              });
-            } catch (err) {
-              setLiveError(errorMessage(err));
-              endLiveSession("error");
-            }
-          })();
+            })();
+          }
         }
         return;
       }
@@ -1191,8 +1263,14 @@ export function ThreadScreen({
         if (event.sessionId !== sessionIdRef.current) return;
         if (event.fromUserId === me.id) return;
         if (livePhaseRef.current === "outgoing" || livePhaseRef.current === "connecting") {
-          setLiveError(event.reason === "busy" ? "The other person is busy." : "Call declined.");
-          cleanupLive(true);
+          // In group, one decline doesn't end the whole session; in 1:1 it does.
+          if (!isGroup) {
+            setLiveError(event.reason === "busy" ? "The other person is busy." : "Call declined.");
+            cleanupLive(true);
+          } else {
+            // If nobody is connected and we're still outgoing, keep waiting; just note it.
+            setLiveError(event.reason === "busy" ? "A person is busy." : "A person declined.");
+          }
         }
         return;
       }
@@ -1200,11 +1278,24 @@ export function ThreadScreen({
       if (event.type === "live:end") {
         if (event.conversationId !== conversation.id) return;
         if (sessionIdRef.current && event.sessionId !== sessionIdRef.current) return;
-        if (livePhaseRef.current !== "idle") {
+        if (event.fromUserId === me.id) return;
+        if (livePhaseRef.current === "idle") {
+          if (incomingInvite && event.sessionId === incomingInvite.sessionId) {
+            setIncomingInvite(null);
+            cleanupLive(true);
+          }
+          return;
+        }
+        if (isGroup) {
+          // A peer left; remove just that peer. End session only if no peers remain.
+          closePeer(event.fromUserId);
+          const remaining = peerStatesRef.current.size;
+          if (remaining === 0 && livePhaseRef.current !== "outgoing") {
+            setLiveError(event.reason === "disconnected" ? "Call ended (disconnected)." : null);
+            cleanupLive(true);
+          }
+        } else {
           setLiveError(event.reason === "disconnected" ? "Call ended (disconnected)." : null);
-          cleanupLive(true);
-        } else if (incomingInvite && event.sessionId === incomingInvite.sessionId) {
-          setIncomingInvite(null);
           cleanupLive(true);
         }
         return;
@@ -1215,19 +1306,20 @@ export function ThreadScreen({
         if (event.sessionId !== sessionIdRef.current) return;
         if (event.toUserId !== me.id) return;
         if (event.fromUserId === me.id) return;
+        const from = event.fromUserId;
         void (async () => {
           try {
-            let pc = pcRef.current;
+            let st = peerStatesRef.current.get(from);
+            let pc = st?.pc ?? null;
             if (!pc) {
-              // Callee should already have a PC after accepting; tolerate by creating one.
               const stream = localStreamRef.current ?? (await startLocalVideo());
-              pc = await makePc(event.fromUserId, event.sessionId, false);
+              pc = await makePc(from, event.sessionId, false);
               for (const track of stream.getVideoTracks()) {
                 if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, stream);
               }
             }
             await pc.setRemoteDescription({ type: "offer", sdp: event.sdp.sdp });
-            await flushPendingIce(pc);
+            await flushPendingIce(pc, from);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             ws.send({
@@ -1235,7 +1327,7 @@ export function ThreadScreen({
               conversationId: conversation.id,
               sessionId: event.sessionId,
               fromUserId: me.id,
-              toUserId: event.fromUserId,
+              toUserId: from,
               sdp: { type: "answer", sdp: answer.sdp ?? "" },
             });
             if (livePhaseRef.current === "connecting" || livePhaseRef.current === "outgoing") {
@@ -1253,12 +1345,14 @@ export function ThreadScreen({
         if (event.sessionId !== sessionIdRef.current) return;
         if (event.toUserId !== me.id) return;
         if (event.fromUserId === me.id) return;
+        const from = event.fromUserId;
         void (async () => {
-          const pc = pcRef.current;
+          const st = peerStatesRef.current.get(from);
+          const pc = st?.pc;
           if (!pc) return;
           try {
             await pc.setRemoteDescription({ type: "answer", sdp: event.sdp.sdp });
-            await flushPendingIce(pc);
+            await flushPendingIce(pc, from);
             if (livePhaseRef.current === "connecting") setPhase("live");
           } catch (err) {
             setLiveError(errorMessage(err));
@@ -1272,15 +1366,18 @@ export function ThreadScreen({
         if (event.sessionId !== sessionIdRef.current) return;
         if (event.toUserId !== me.id) return;
         if (event.fromUserId === me.id) return;
+        const from = event.fromUserId;
         const candidate: RTCIceCandidateInit = {
           candidate: event.candidate.candidate,
           sdpMid: event.candidate.sdpMid ?? undefined,
           sdpMLineIndex: event.candidate.sdpMLineIndex ?? undefined,
           usernameFragment: event.candidate.usernameFragment ?? undefined,
         };
-        const pc = pcRef.current;
+        const st = peerStatesRef.current.get(from);
+        const pc = st?.pc;
         if (!pc || !pc.remoteDescription) {
-          pendingIceRef.current.push(candidate);
+          const sst = getOrCreatePeerState(from);
+          sst.pendingIce.push(candidate);
           return;
         }
         void pc.addIceCandidate(candidate).catch(() => { /* ignore */ });
@@ -1292,7 +1389,7 @@ export function ThreadScreen({
       off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversation.id, me.id, ws]);
+  }, [conversation.id, me.id, ws, isGroup, callPeerIdsKey]);
 
   // Best-effort draft clear on WS disconnect while live.
   useEffect(() => {
@@ -1327,20 +1424,7 @@ export function ThreadScreen({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversation.id]);
-  // Attach remote stream when overlay video mounts.
-  useEffect(() => {
-    const pc = pcRef.current;
-    const el = remoteVideoRef.current;
-    if (!el || !pc) return;
-    // If ontrack already set srcObject, keep it; otherwise try to collect tracks.
-    if (!el.srcObject) {
-      const receivers = pc.getReceivers().map((r) => r.track).filter(Boolean) as MediaStreamTrack[];
-      if (receivers.length > 0) {
-        el.srcObject = new MediaStream(receivers);
-        void el.play().catch(() => {});
-      }
-    }
-  }, [livePhase, hasRemoteVideo]);
+
 
   const headerNote =
     conversation.kind === "group"
@@ -1349,11 +1433,11 @@ export function ThreadScreen({
         ? `@${otherUser.username}`
         : "Direct message";
 
-  const liveButtonVisible = conversation.kind === "dm" && Boolean(peerUserId);
-  const liveDisabled = !peerPresent || livePhase !== "idle";
-  const liveTitle = !peerPresent
-    ? "Live video requires the other person to be present (online)."
-    : "Start a live video call";
+  const liveButtonVisible = (conversation.kind === "dm" && Boolean(peerUserId)) || (conversation.kind === "group" && callPeerIds.length > 0);
+  const liveDisabled = !anyPeerPresent || livePhase !== "idle";
+  const liveTitle = !anyPeerPresent
+    ? (isGroup ? "Live video requires at least one other member to be present (online)." : "Live video requires the other person to be present (online).")
+    : (isGroup ? "Start a group live video call" : "Start a live video call");
 
   const inLive = livePhase !== "idle";
 
@@ -1681,20 +1765,35 @@ export function ThreadScreen({
 
         {inLive && (
           <div className="live-overlay" role="dialog" aria-label="Live video call">
-            <video
-              ref={remoteVideoRef}
-              className="live-remote-video"
-              autoPlay
-              playsInline
-              muted={false}
-            />
-            {!hasRemoteVideo && (
-              <div className="live-remote-placeholder" aria-hidden="true">
-                <p className="live-remote-placeholder-text">
-                  {livePhase === "outgoing" ? "Calling..." : livePhase === "incoming" ? "Incoming call..." : "Connecting video..."}
-                </p>
-              </div>
-            )}
+            <div className={`live-remote-grid count-${Math.max(1, remoteTiles.length)}`}>
+              {remoteTiles.length === 0 ? (
+                <div className="live-remote-placeholder" aria-hidden="true">
+                  <p className="live-remote-placeholder-text">
+                    {livePhase === "outgoing" ? "Calling..." : livePhase === "incoming" ? "Incoming call..." : "Connecting video..."}
+                  </p>
+                </div>
+              ) : (
+                remoteTiles.map((tile) => (
+                  <div key={tile.peerId} className="live-remote-tile">
+                    <video
+                      className="live-remote-video"
+                      autoPlay
+                      playsInline
+                      muted={false}
+                      ref={(el) => {
+                        if (el && el.srcObject !== tile.stream) {
+                          el.srcObject = tile.stream;
+                          void el.play().catch(() => {});
+                        }
+                      }}
+                    />
+                    <div className="live-remote-label">
+                      {memberNames.get(tile.peerId) ?? "Member"}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
 
             <div className="live-topbar">
               <div className="live-topbar-left">
