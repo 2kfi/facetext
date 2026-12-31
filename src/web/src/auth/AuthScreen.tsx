@@ -113,8 +113,8 @@ export function AuthScreen({ onAuthed, theme, onToggleTheme }: Props) {
 
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
             <span className="auth-badge">SELF-HOSTED · WEBRTC P2P</span>
-            <button type="button" className="icon-btn" onClick={onToggleTheme} aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} title={theme === "dark" ? "Light mode" : "Dark mode"}>
-              <span className="material-symbols-outlined">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
+            <button type="button" className="icon-btn theme-toggle" onClick={onToggleTheme} aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"} title={theme === "dark" ? "Light mode" : "Dark mode"}>
+              <span key={theme} className="material-symbols-outlined theme-toggle-icon">{theme === "dark" ? "light_mode" : "dark_mode"}</span>
             </button>
           </div>
 

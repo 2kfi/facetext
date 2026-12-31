@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ConversationDTO, MemberDTO, NoteDTO, UserDTO } from "../../../shared/api";
 import {
   ApiClientError,
@@ -118,6 +118,7 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
   const [presenceByConv, setPresenceByConv] = useState<Record<string, Record<string, PresenceState>>>({});
   const [showSettings, setShowSettings] = useState(false);
   const [showNewDm, setShowNewDm] = useState(false);
+  const [navDir, setNavDir] = useState<"forward" | "back">("forward");
 
   const ws = useMemo(() => new WsClient(), []);
   const loadInboxRef = useRef<() => Promise<void>>(async () => {});
@@ -371,6 +372,7 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
       setDmQuery("");
       setDmResults([]);
       await loadInbox();
+      setNavDir("forward");
       setSelectedId(res.conversation.id);
       setMobilePane("detail");
       setShowNewDm(false);
@@ -398,6 +400,32 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
 
   const selected = rows.find((r) => r.conversation.id === selectedId) ?? null;
 
+  const threadListRef = useRef<HTMLDivElement | null>(null);
+  const prevRowTops = useRef<Map<string, number>>(new Map());
+  useLayoutEffect(() => {
+    const el = threadListRef.current;
+    if (!el) return;
+    const items = Array.from(el.querySelectorAll<HTMLElement>("[data-conv-id]"));
+    const next = new Map<string, number>();
+    for (const it of items) {
+      const id = it.dataset.convId;
+      if (!id) continue;
+      const top = it.getBoundingClientRect().top;
+      next.set(id, top);
+      const prev = prevRowTops.current.get(id);
+      if (prev !== undefined) {
+        const delta = prev - top;
+        if (Math.abs(delta) > 1) {
+          it.animate(
+            [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
+            { duration: 220, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+          );
+        }
+      }
+    }
+    prevRowTops.current = next;
+  }, [rows]);
+
   const noteUsers = rows
     .map((r) => r.otherUserId)
     .filter((id): id is string => Boolean(id))
@@ -408,31 +436,35 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
     <div className={`app-shell ${showSettings ? "settings-mode" : ""} ${mobilePane === "list" ? "show-list" : "show-detail"}`}>
       <aside className="nav-rail" aria-label="Main navigation">
         <div className="nav-rail-top">
-          <button type="button" className="nav-brand" aria-label="FaceText home" onClick={() => { setShowSettings(false); setMobilePane("list"); }}>
+          <button type="button" className="nav-brand" aria-label="FaceText home" onClick={() => { setNavDir("back"); setShowSettings(false); setMobilePane("list"); }}>
             <span className="material-symbols-outlined filled" style={{ fontSize: 22 }}>videocam</span>
           </button>
           <nav className="nav-group" aria-label="Primary">
-            <button type="button" className={`nav-btn ${!showSettings ? "active" : ""}`} aria-label="Messages" aria-current={!showSettings ? "page" : undefined} onClick={() => { setShowSettings(false); setMobilePane("list"); }}>
+            <button type="button" className={`nav-btn ${!showSettings ? "active" : ""}`} aria-label="Messages" aria-current={!showSettings ? "page" : undefined} title="Messages" onClick={() => { setNavDir("back"); setShowSettings(false); setMobilePane("list"); }}>
               <span className={`material-symbols-outlined ${!showSettings ? "filled" : ""}`}>chat_bubble</span>
+              <span className="nav-btn-label">Messages</span>
             </button>
-            <button type="button" className={`nav-btn ${showSettings ? "active" : ""}`} aria-label="Settings" aria-current={showSettings ? "page" : undefined} onClick={() => setShowSettings(true)}>
+            <button type="button" className={`nav-btn ${showSettings ? "active" : ""}`} aria-label="Settings" aria-current={showSettings ? "page" : undefined} title="Settings" onClick={() => { setNavDir("forward"); setShowSettings(true); }}>
               <span className={`material-symbols-outlined ${showSettings ? "filled" : ""}`}>settings</span>
+              <span className="nav-btn-label">Settings</span>
             </button>
           </nav>
         </div>
-        <button type="button" className="nav-avatar-btn" aria-label="Open settings" onClick={() => setShowSettings(true)} title={me.username}>
+        <button type="button" className="nav-avatar-btn" aria-label="Open settings" onClick={() => { setNavDir("forward"); setShowSettings(true); }} title={me.username}>
           {me.avatarUrl ? <img src={me.avatarUrl} alt="" /> : <span className="nav-avatar-fallback">{initials(me.username)}</span>}
         </button>
       </aside>
 
       {showSettings ? (
-        <SettingsScreen
-          user={me}
-          theme={theme}
-          onThemeChange={onThemeChange}
-          onBack={() => setShowSettings(false)}
-          onSignOut={handleSignOut}
-        />
+        <div className={`route-surface ${navDir === "back" ? "slide-back" : "slide-forward"}`} key="settings">
+          <SettingsScreen
+            user={me}
+            theme={theme}
+            onThemeChange={onThemeChange}
+            onBack={() => { setNavDir("back"); setShowSettings(false); }}
+            onSignOut={handleSignOut}
+          />
+        </div>
       ) : (
         <>
           <section className="inbox-pane" aria-label="Conversations">
@@ -444,12 +476,14 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
                 </h1>
                 <p className="home-muted" style={{ marginTop: 2 }}>WS: {wsStatus}</p>
               </div>
-              <div style={{ display: "flex", gap: 4 }}>
+              <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
                 <button type="button" className="inbox-icon-btn" aria-label="Refresh" title="Refresh" onClick={() => void loadInbox()}>
                   <span className="material-symbols-outlined" style={{ fontSize: 20 }}>refresh</span>
+                  <span className="inbox-icon-btn-label">Refresh</span>
                 </button>
                 <button type="button" className="inbox-icon-btn" aria-label="New message" title="New message" onClick={() => setShowNewDm((v) => !v)}>
                   <span className="material-symbols-outlined" style={{ fontSize: 20 }}>edit_square</span>
+                  <span className="inbox-icon-btn-label">New message</span>
                 </button>
               </div>
             </header>
@@ -489,7 +523,7 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
                 const online = row ? presenceByConv[row.conversation.id]?.[id] === "online" : false;
                 return (
                   <button key={id} type="button" className="note-item" style={{ background: "none", border: 0, padding: 0, cursor: row ? "pointer" : "default" }}
-                    onClick={() => { if (row) { setSelectedId(row.conversation.id); setMobilePane("detail"); } }}>
+                    onClick={() => { if (row) { setNavDir("forward"); setSelectedId(row.conversation.id); setMobilePane("detail"); } }}>
                     <div className={`note-bubble-pill ${note ? "has-note" : ""}`}>{note ? note.text : "..."}</div>
                     <div className={`note-avatar ${online ? "online-ring" : ""}`}>
                       {u?.avatarUrl ? <img src={u.avatarUrl} alt="" /> : <span>{initials(name)}</span>}
@@ -518,7 +552,7 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
             {noteError && <p className="field-error" role="alert" style={{ padding: "0 24px 8px" }}>{noteError}</p>}
 
             {showNewDm && (
-              <div style={{ padding: "12px 24px", borderBottom: "1px solid var(--border)" }}>
+              <div className="new-dm-panel">
                 <p className="home-muted" style={{ marginBottom: 8 }}>{dmSearching ? "Searching..." : "Select a person to start a DM."}</p>
                 {dmQuery.trim() && !dmSearching && dmResults.length === 0 && !dmError && (
                   <p className="home-muted" role="status">No users match “{dmQuery.trim()}”.</p>
@@ -539,7 +573,7 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
               </div>
             )}
 
-            <div className="thread-list" aria-label="Messages">
+            <div className="thread-list" aria-label="Messages" ref={threadListRef}>
               {loading && <p className="inbox-empty">Loading conversations...</p>}
               {loadError && <p className="field-error" role="alert" style={{ padding: "12px 24px" }}>{loadError}</p>}
               {!loading && !loadError && rows.length === 0 && (
@@ -556,8 +590,10 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
                   <button
                     key={row.conversation.id}
                     type="button"
+                    data-conv-id={row.conversation.id}
                     className={`thread-row ${selectedRow ? "selected" : ""}`}
                     onClick={() => {
+                      setNavDir("forward");
                       setSelectedId(row.conversation.id);
                       setMobilePane("detail");
                       setShowSettings(false);
@@ -592,42 +628,43 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
           </section>
 
           <section className="detail-pane" aria-label="Conversation">
-            {selected ? (
-              <ThreadScreen
-                key={selected.conversation.id}
-                me={me}
-                conversation={selected.conversation}
-                members={selected.members}
-                otherUser={selected.otherUserId ? profiles[selected.otherUserId] : undefined}
-                label={rowLabel(selected)}
-                onBack={() => setMobilePane("list")}
-                onConversationRead={handleConversationRead}
-                ws={ws}
-                peerUserId={selected.otherUserId}
-                peerPresent={(() => {
-                  if (!selected.otherUserId) return false;
-                  const st = presenceByConv[selected.conversation.id]?.[selected.otherUserId];
-                  return st !== "offline";
-                })()}
-                groupPeerUserIds={selected.members.map((m) => m.userId).filter((id) => id !== me.id)}
-                onlinePeerUserIds={(() => {
-                  const known = presenceByConv[selected.conversation.id] ?? {};
-                  const ids = selected.members.map((m) => m.userId).filter((id) => id !== me.id);
-                  return ids.filter((id) => known[id] !== "offline");
-                })()}
-              />
-            ) : (
-              <div className="detail-empty">
-                <div className="detail-empty-icon">
-                  <span className="material-symbols-outlined" style={{ fontSize: 32 }}>chat_bubble</span>
+            <div className={`route-surface ${navDir === "back" ? "slide-back" : "slide-forward"}`} key={selected ? selected.conversation.id : "empty"}>
+              {selected ? (
+                <ThreadScreen
+                  me={me}
+                  conversation={selected.conversation}
+                  members={selected.members}
+                  otherUser={selected.otherUserId ? profiles[selected.otherUserId] : undefined}
+                  label={rowLabel(selected)}
+                  onBack={() => { setNavDir("back"); setMobilePane("list"); }}
+                  onConversationRead={handleConversationRead}
+                  ws={ws}
+                  peerUserId={selected.otherUserId}
+                  peerPresent={(() => {
+                    if (!selected.otherUserId) return false;
+                    const st = presenceByConv[selected.conversation.id]?.[selected.otherUserId];
+                    return st !== "offline";
+                  })()}
+                  groupPeerUserIds={selected.members.map((m) => m.userId).filter((id) => id !== me.id)}
+                  onlinePeerUserIds={(() => {
+                    const known = presenceByConv[selected.conversation.id] ?? {};
+                    const ids = selected.members.map((m) => m.userId).filter((id) => id !== me.id);
+                    return ids.filter((id) => known[id] !== "offline");
+                  })()}
+                />
+              ) : (
+                <div className="detail-empty">
+                  <div className="detail-empty-icon">
+                    <span className="material-symbols-outlined" style={{ fontSize: 32 }}>chat_bubble</span>
+                  </div>
+                  <h2>Your messages</h2>
+                  <p>Select a conversation or start a new DM to begin chatting.</p>
+                  <button type="button" className="primary-button" style={{ marginTop: 8 }} onClick={() => { setShowNewDm(true); (document.querySelector('.search-input') as HTMLInputElement | null)?.focus(); }}>
+                    New message
+                  </button>
                 </div>
-                <h2>Your messages</h2>
-                <p>Select a conversation or start a new DM to begin chatting.</p>
-                <button type="button" className="primary-button" style={{ marginTop: 8 }} onClick={() => { setShowNewDm(true); (document.querySelector('.search-input') as HTMLInputElement | null)?.focus(); }}>
-                  New message
-                </button>
-              </div>
-            )}
+              )}
+            </div>
           </section>
         </>
       )}

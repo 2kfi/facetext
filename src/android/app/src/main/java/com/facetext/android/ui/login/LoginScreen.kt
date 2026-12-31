@@ -39,6 +39,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.facetext.android.R
+import com.facetext.android.ui.common.pressScaleEffect
+import com.facetext.android.ui.common.rememberPressScale
 
 @Composable
 fun LoginScreen(viewModel: LoginViewModel) {
@@ -67,7 +69,7 @@ fun LoginScreen(viewModel: LoginViewModel) {
                         .background(cs.primary),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("▶", color = cs.onPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("▶", color = cs.onPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(
@@ -82,7 +84,7 @@ fun LoginScreen(viewModel: LoginViewModel) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
 
@@ -90,8 +92,8 @@ fun LoginScreen(viewModel: LoginViewModel) {
                 if (state.restoringSession) {
                     Text(
                         text = stringResource(R.string.login_restoring),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = cs.onSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.CenterHorizontally),
                     )
                 } else if (state.user != null) {
@@ -108,14 +110,14 @@ fun LoginScreen(viewModel: LoginViewModel) {
                         style = MaterialTheme.typography.labelLarge,
                         color = cs.onSurface,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = state.username,
                         onValueChange = viewModel::onUsernameChange,
                         placeholder = { Text(stringResource(R.string.login_username_placeholder)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = cs.primary,
                             unfocusedBorderColor = cs.outlineVariant,
@@ -130,7 +132,7 @@ fun LoginScreen(viewModel: LoginViewModel) {
                         style = MaterialTheme.typography.labelLarge,
                         color = cs.onSurface,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = state.password,
                         onValueChange = viewModel::onPasswordChange,
@@ -138,7 +140,7 @@ fun LoginScreen(viewModel: LoginViewModel) {
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = cs.primary,
                             unfocusedBorderColor = cs.outlineVariant,
@@ -149,7 +151,7 @@ fun LoginScreen(viewModel: LoginViewModel) {
                     )
 
                     if (state.error != null) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(16.dp))
                         Text(
                             text = state.error ?: "",
                             color = cs.error,
@@ -158,10 +160,13 @@ fun LoginScreen(viewModel: LoginViewModel) {
                     }
 
                     Spacer(Modifier.height(24.dp))
+                    val canSubmit = !state.isLoading && state.username.isNotBlank() && state.password.isNotBlank()
+                    val (submitInteraction, submitScale) = rememberPressScale(enabled = canSubmit)
                     Button(
                         onClick = viewModel::submit,
-                        enabled = !state.isLoading && state.username.isNotBlank() && state.password.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        enabled = canSubmit,
+                        interactionSource = submitInteraction,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).pressScaleEffect(submitScale),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary),
                     ) {
@@ -170,10 +175,12 @@ fun LoginScreen(viewModel: LoginViewModel) {
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
+                    val (createInteraction, createScale) = rememberPressScale(enabled = true)
                     OutlinedButton(
                         onClick = { /* no-op: account creation not available in this client */ },
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        interactionSource = createInteraction,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).pressScaleEffect(createScale),
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.onSurface),
                     ) {

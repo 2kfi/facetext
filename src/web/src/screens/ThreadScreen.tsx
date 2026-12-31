@@ -1658,12 +1658,14 @@ export function ThreadScreen({
                     </button>
                     <button
                       type="button"
-                      className="message-reply-action"
+                      className="message-reply-action heart-action"
                       onClick={() => void togglePersistentReaction(msg.id, "❤")}
                       aria-label={mine?.emoji === "❤" ? "Remove heart reaction" : "Heart react"}
                       aria-pressed={mine?.emoji === "❤"}
                     >
-                      {mine?.emoji === "❤" ? "♥" : "♡"}
+                      <span key={mine?.emoji === "❤" ? "on" : "off"} className="heart-icon" aria-hidden="true">
+                        {mine?.emoji === "❤" ? "♥" : "♡"}
+                      </span>
                     </button>
                     <button
                       type="button"

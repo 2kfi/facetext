@@ -84,7 +84,9 @@
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
   --nav-width: 72px;
   --sidebar-width: 360px;
-  --transition: 120ms ease-out;
+  --transition: 160ms ease-out;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.2, 0.9, 0.2, 1);
 }
 
 [data-theme="dark"] {

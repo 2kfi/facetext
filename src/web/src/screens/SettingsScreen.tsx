@@ -55,6 +55,7 @@ export function SettingsScreen({ user, theme, onThemeChange, onBack, onSignOut }
                 <p className="settings-row-desc">Choose light or dark mode for the web app.</p>
               </div>
               <div className="seg" role="radiogroup" aria-label="Theme">
+                <span className={`seg-indicator ${theme === "light" ? "right" : ""}`} aria-hidden="true" />
                 <button type="button" className={`seg-btn ${theme === "dark" ? "active" : ""}`} role="radio" aria-checked={theme === "dark"} onClick={() => onThemeChange("dark")}>Dark</button>
                 <button type="button" className={`seg-btn ${theme === "light" ? "active" : ""}`} role="radio" aria-checked={theme === "light"} onClick={() => onThemeChange("light")}>Light</button>
               </div>

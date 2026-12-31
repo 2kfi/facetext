@@ -1,5 +1,7 @@
 package com.facetext.android.ui.settings
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.facetext.android.ui.common.motionTween
+import com.facetext.android.ui.common.pressScaleEffect
+import com.facetext.android.ui.common.rememberPressScale
 import com.facetext.android.ui.theme.FaceTextPalette
 import com.facetext.android.ui.theme.ThemeMode
 
@@ -58,16 +64,18 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(cs.surfaceContainerLowest)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val (backInteraction, backScale) = rememberPressScale(pressedScale = 0.92f)
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(40.dp)
+                        .pressScaleEffect(backScale)
                         .clip(CircleShape)
-                        .clickable(onClick = onBack),
+                        .clickable(interactionSource = backInteraction, indication = null, onClick = onBack),
                     contentAlignment = Alignment.Center,
-                ) { Text("←", color = cs.onSurface, fontSize = 20.sp) }
+                ) { Text("←", color = cs.onSurface, style = MaterialTheme.typography.titleMedium) }
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "Settings",
@@ -205,13 +213,15 @@ fun SettingsScreen(
                 }
 
                 // Sign out
+                val (logoutInteraction, logoutScale) = rememberPressScale(pressedScale = 0.98f)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .pressScaleEffect(logoutScale)
                         .clip(RoundedCornerShape(999.dp))
                         .background(cs.errorContainer)
-                        .clickable(onClick = onLogout)
-                        .padding(vertical = 14.dp),
+                        .clickable(interactionSource = logoutInteraction, indication = null, onClick = onLogout)
+                        .padding(vertical = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("Sign out", style = MaterialTheme.typography.labelLarge, color = cs.onErrorContainer, fontWeight = FontWeight.SemiBold)
@@ -242,18 +252,22 @@ private fun CardBlock(content: @Composable () -> Unit) {
 @Composable
 private fun ThemeOption(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val bg by animateColorAsState(if (selected) cs.primary else Color.Transparent, motionTween(180), label = "themeOptBg")
+    val fg by animateColorAsState(if (selected) cs.onPrimary else cs.onSurfaceVariant, motionTween(180), label = "themeOptFg")
+    val (interaction, scale) = rememberPressScale(pressedScale = 0.97f)
     Box(
         modifier = modifier
+            .pressScaleEffect(scale)
             .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) cs.primary else Color.Transparent)
-            .clickable(onClick = onClick)
+            .background(bg)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+            color = fg,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
     }
@@ -262,31 +276,51 @@ private fun ThemeOption(label: String, selected: Boolean, modifier: Modifier = M
 @Composable
 private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onToggle: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) cs.primary else cs.surfaceContainerHighest,
+        animationSpec = motionTween(180),
+        label = "toggleTrack",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) cs.onPrimary else cs.outline,
+        animationSpec = motionTween(180),
+        label = "toggleThumb",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 20.dp else 0.dp,
+        animationSpec = motionTween(180),
+        label = "toggleThumbOffset",
+    )
+    val (interaction, scale) = rememberPressScale(pressedScale = 0.98f)
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pressScaleEffect(scale)
+            .clickable(interactionSource = interaction, indication = null, onClick = onToggle)
+            .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         }
-        Spacer(Modifier.width(12.dp))
-        // Simple visual switch matching design
+        Spacer(Modifier.width(16.dp))
+        // Animated switch thumb (interruptible via animate*AsState).
         Box(
             modifier = Modifier
-                .width(44.dp)
-                .height(26.dp)
+                .width(48.dp)
+                .height(32.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (checked) cs.primary else cs.surfaceContainerHighest)
-                .padding(3.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+                .background(trackColor)
+                .padding(4.dp),
         ) {
             Box(
                 Modifier
-                    .size(20.dp)
+                    .offset(x = thumbOffset)
+                    .size(24.dp)
                     .clip(CircleShape)
-                    .background(if (checked) cs.onPrimary else cs.outline),
+                    .background(thumbColor),
             )
         }
     }
