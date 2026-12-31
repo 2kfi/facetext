@@ -32,6 +32,14 @@ export async function createConversation(db: Db, input: CreateConversationInput)
         [row.id, userId, userId === input.created_by ? "owner" : "member", null, null, now],
       );
     }
+    if (input.kind === "dm") {
+      const pair = uniq.slice().sort();
+      const a = pair[0];
+      const b = pair[1];
+      if (a && b && a !== b) {
+        await tx.run(`INSERT INTO dm_pairs (user_low, user_high, conversation_id) VALUES (?, ?, ?)`, [a, b, row.id]);
+      }
+    }
   });
   return row;
 }

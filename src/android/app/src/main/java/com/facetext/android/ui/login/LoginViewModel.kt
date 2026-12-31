@@ -19,6 +19,7 @@ data class LoginUiState(
     val username: String = "",
     val password: String = "",
     val isLoading: Boolean = false,
+    val restoringSession: Boolean = false,
     val user: UserDTO? = null,
     val error: String? = null,
 )
@@ -29,6 +30,11 @@ class LoginViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(LoginUiState())
     val state: StateFlow<LoginUiState> = _state.asStateFlow()
+
+    init {
+        observeAuthToken()
+        restoreSessionIfPossible()
+    }
 
     fun onUsernameChange(value: String) = _state.update { it.copy(username = value, error = null) }
     fun onPasswordChange(value: String) = _state.update { it.copy(password = value, error = null) }
@@ -60,6 +66,45 @@ class LoginViewModel(
     fun logout() {
         tokenStore.clear()
         _state.update { LoginUiState() }
+    }
+
+    private fun observeAuthToken() {
+        viewModelScope.launch {
+            tokenStore.tokenFlow.collect { token ->
+                if (token == null && _state.value.user != null) {
+                    // 401 recovery or explicit clear: return to login.
+                    _state.update { LoginUiState() }
+                }
+            }
+        }
+    }
+
+    private fun restoreSessionIfPossible() {
+        val token = tokenStore.getToken() ?: return
+        if (_state.value.user != null || _state.value.restoringSession) return
+        _state.update { it.copy(restoringSession = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val me = api.me().user
+                // Token may have been cleared while request was in flight.
+                if (tokenStore.getToken() == null) {
+                    _state.update { it.copy(restoringSession = false) }
+                    return@launch
+                }
+                _state.update { it.copy(restoringSession = false, user = me) }
+            } catch (e: HttpException) {
+                if (e.code() == 401) {
+                    tokenStore.clear()
+                    _state.update { LoginUiState() }
+                } else {
+                    _state.update { it.copy(restoringSession = false, error = "Could not restore session.") }
+                }
+            } catch (_: IOException) {
+                _state.update { it.copy(restoringSession = false, error = "Network error. Check server URL and connection.") }
+            } catch (_: Exception) {
+                _state.update { it.copy(restoringSession = false, error = "Could not restore session.") }
+            }
+        }
     }
 
     companion object {

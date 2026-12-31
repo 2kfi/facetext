@@ -209,13 +209,30 @@ export class WsFrameDecoder {
   }
 }
 
-export function rejectUpgrade(socket: Duplex, status: number, message: string): void {
-  const body = JSON.stringify({ error: { code: status === 401 ? "unauthorized" : "bad_request", message } });
+export function rejectUpgrade(
+  socket: Duplex,
+  status: number,
+  message: string,
+  extraHeaders: Record<string, string> = {},
+): void {
+  const reason =
+    status === 401 ? "Unauthorized" :
+    status === 429 ? "Too Many Requests" :
+    status === 503 ? "Service Unavailable" :
+    "Bad Request";
+  const code =
+    status === 401 ? "unauthorized" :
+    status === 429 ? "rate_limited" :
+    status === 503 ? "unavailable" :
+    "bad_request";
+  const body = JSON.stringify({ error: { code, message } });
+  const headerLines = Object.entries(extraHeaders).map(([k, v]) => `${k}: ${v}\r\n`).join("");
   const res =
-    `HTTP/1.1 ${status} ${status === 401 ? "Unauthorized" : "Bad Request"}\r\n` +
+    `HTTP/1.1 ${status} ${reason}\r\n` +
     "Content-Type: application/json; charset=utf-8\r\n" +
     "Connection: close\r\n" +
     `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+    headerLines +
     "\r\n" +
     body;
   try {
@@ -225,12 +242,13 @@ export function rejectUpgrade(socket: Duplex, status: number, message: string): 
   }
 }
 
-export function writeUpgrade(socket: Duplex, acceptKey: string): void {
+export function writeUpgrade(socket: Duplex, acceptKey: string, protocol?: string): void {
   const res =
     "HTTP/1.1 101 Switching Protocols\r\n" +
     "Upgrade: websocket\r\n" +
     "Connection: Upgrade\r\n" +
     `Sec-WebSocket-Accept: ${acceptKey}\r\n` +
+    (protocol ? `Sec-WebSocket-Protocol: ${protocol}\r\n` : "") +
     "\r\n";
   socket.write(res);
 }

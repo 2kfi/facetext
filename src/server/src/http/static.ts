@@ -44,6 +44,18 @@ function safeResolve(distDir: string, urlPath: string): string | null {
   return resolved;
 }
 
+function isWithinRoot(realRoot: string, candidate: string): boolean {
+  return candidate === realRoot || candidate.startsWith(realRoot + path.sep);
+}
+
+function realpathIfExists(filePath: string): string | null {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
 function sendFile(req: IncomingMessage, res: ServerResponse, filePath: string): void {
   const stat = fs.statSync(filePath);
   if (!stat.isFile()) {
@@ -82,7 +94,10 @@ export interface StaticHandler {
  */
 export function createStaticHandler(distDir: string): StaticHandler | null {
   const indexPath = path.join(distDir, "index.html");
-  if (!fs.existsSync(indexPath)) return null;
+  const realDistRoot = realpathIfExists(path.resolve(distDir));
+  const realIndexPath = realpathIfExists(indexPath);
+  if (!realDistRoot || !realIndexPath) return null;
+  if (!isWithinRoot(realDistRoot, realIndexPath)) return null;
 
   return {
     tryHandle(req, res, urlPath) {
@@ -91,10 +106,13 @@ export function createStaticHandler(distDir: string): StaticHandler | null {
       const resolved = safeResolve(distDir, urlPath);
       if (resolved) {
         try {
-          const st = fs.statSync(resolved);
-          if (st.isFile()) {
-            sendFile(req, res, resolved);
-            return true;
+          const real = realpathIfExists(resolved);
+          if (real && isWithinRoot(realDistRoot, real)) {
+            const st = fs.statSync(real);
+            if (st.isFile()) {
+              sendFile(req, res, real);
+              return true;
+            }
           }
         } catch {
           // fall through to SPA/404
@@ -109,7 +127,7 @@ export function createStaticHandler(distDir: string): StaticHandler | null {
       }
 
       try {
-        sendFile(req, res, indexPath);
+        sendFile(req, res, realIndexPath);
         return true;
       } catch {
         return false;

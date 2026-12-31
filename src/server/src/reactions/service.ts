@@ -75,8 +75,6 @@ export async function setReaction(
   const auth = await authenticateBearer(db, authHeader);
   if (!auth.ok) return auth;
   if (!isUuid(messageId)) return err(400, "validation_error", "Invalid message id.", { messageId: ["Must be a UUID."] });
-  const access = await ensureMessageMember(db, messageId, auth.value.user.id);
-  if (!access.ok) return access;
 
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return err(400, "validation_error", "Invalid JSON body.");
@@ -85,40 +83,31 @@ export async function setReaction(
   if (!emojiRes.ok) return emojiRes;
 
   const now = nowIso();
-  const existing = await db.queryOne<ReactionRow>(
-    "SELECT * FROM reactions WHERE message_id = ? AND user_id = ?",
-    [messageId, auth.value.user.id],
-  );
-  if (existing) {
-    await db.run("UPDATE reactions SET emoji = ?, created_at = ? WHERE id = ?", [emojiRes.value, now, existing.id]);
-    const updated = await db.queryOne<ReactionRow>("SELECT * FROM reactions WHERE id = ?", [existing.id]);
-    if (!updated) return err(500, "internal_error", "Failed to update reaction.");
-    return { ok: true, value: { reaction: toDTO(updated) } };
-  }
+  return db.transaction(async (tx) => {
+    const access = await ensureMessageMember(tx, messageId, auth.value.user.id);
+    if (!access.ok) return access;
 
-  const row: ReactionRow = {
-    id: newId(),
-    message_id: messageId,
-    user_id: auth.value.user.id,
-    emoji: emojiRes.value,
-    created_at: now,
-  };
-  try {
-    await db.run(
-      "INSERT INTO reactions (id, message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?, ?)",
+    const row: ReactionRow = {
+      id: newId(),
+      message_id: messageId,
+      user_id: auth.value.user.id,
+      emoji: emojiRes.value,
+      created_at: now,
+    };
+
+    // Atomic upsert; membership was checked inside this transaction (TOCTOU guard).
+    await tx.run(
+      `INSERT INTO reactions (id, message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at`,
       [row.id, row.message_id, row.user_id, row.emoji, row.created_at],
     );
-  } catch (e) {
-    // Race: unique (message_id,user_id) — fall back to update.
-    const msg = e instanceof Error ? e.message : String(e);
-    if (/unique|constraint/i.test(msg)) {
-      await db.run("UPDATE reactions SET emoji = ?, created_at = ? WHERE message_id = ? AND user_id = ?", [emojiRes.value, now, messageId, auth.value.user.id]);
-      const updated = await db.queryOne<ReactionRow>("SELECT * FROM reactions WHERE message_id = ? AND user_id = ?", [messageId, auth.value.user.id]);
-      if (updated) return { ok: true, value: { reaction: toDTO(updated) } };
-    }
-    throw e;
-  }
-  return { ok: true, value: { reaction: toDTO(row) } };
+    const stored = await tx.queryOne<ReactionRow>(
+      "SELECT * FROM reactions WHERE message_id = ? AND user_id = ?",
+      [messageId, auth.value.user.id],
+    );
+    if (!stored) return err(409, "conflict", "Reaction could not be saved.");
+    return { ok: true, value: { reaction: toDTO(stored) } };
+  });
 }
 
 export async function clearReaction(
@@ -129,10 +118,12 @@ export async function clearReaction(
   const auth = await authenticateBearer(db, authHeader);
   if (!auth.ok) return auth;
   if (!isUuid(messageId)) return err(400, "validation_error", "Invalid message id.", { messageId: ["Must be a UUID."] });
-  const access = await ensureMessageMember(db, messageId, auth.value.user.id);
-  if (!access.ok) return access;
-  const r = await db.run("DELETE FROM reactions WHERE message_id = ? AND user_id = ?", [messageId, auth.value.user.id]);
-  return { ok: true, value: { deleted: r.changes > 0 } };
+  return db.transaction(async (tx) => {
+    const access = await ensureMessageMember(tx, messageId, auth.value.user.id);
+    if (!access.ok) return access;
+    const r = await tx.run("DELETE FROM reactions WHERE message_id = ? AND user_id = ?", [messageId, auth.value.user.id]);
+    return { ok: true, value: { deleted: r.changes > 0 } };
+  });
 }
 
 export async function listReactionsForMessage(

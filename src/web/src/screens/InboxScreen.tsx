@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ConversationDTO, MemberDTO, NoteDTO, UserDTO } from "../../../shared/api";
 import {
   ApiClientError,
+  bootstrapPresence,
   createConversation,
   createNote,
   deleteNote,
@@ -10,11 +11,12 @@ import {
   getUserNote,
   listConversationMembers,
   listConversations,
+  logout,
   searchUsers,
   setAuthToken,
 } from "../api/client";
 import { WsClient, isPresenceUpdate, type WsStatus } from "../api/ws";
-import type { PresenceState } from "../../../shared/ws-events";
+import type { PresenceState, WsEvent } from "../../../shared/ws-events";
 import { ThreadScreen } from "./ThreadScreen";
 
 type Props = {
@@ -96,6 +98,8 @@ export function InboxScreen({ user, onSignOut }: Props) {
   const [wsStatus, setWsStatus] = useState<WsStatus>("idle");
   const [me] = useState<UserDTO>(user);
   const [rows, setRows] = useState<Row[]>([]);
+  const rowsRef = useRef<Row[]>([]);
+  useEffect(() => { rowsRef.current = rows; }, [rows]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [myNote, setMyNote] = useState<NoteDTO | null>(null);
@@ -116,10 +120,13 @@ export function InboxScreen({ user, onSignOut }: Props) {
   const [presenceByConv, setPresenceByConv] = useState<Record<string, Record<string, PresenceState>>>({});
 
   const ws = useMemo(() => new WsClient(), []);
+  const loadInboxRef = useRef<() => Promise<void>>(async () => {});
+  const selectedIdRef = useRef<string | null>(null);
+  useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
 
   useEffect(() => {
     const offStatus = ws.onStatus(setWsStatus);
-    const offEvent = ws.onEvent((event) => {
+    const offEvent = ws.onEvent((event: WsEvent) => {
       if (isPresenceUpdate(event)) {
         setPresenceByConv((prev) => ({
           ...prev,
@@ -128,21 +135,93 @@ export function InboxScreen({ user, onSignOut }: Props) {
             [event.userId]: event.state,
           },
         }));
+        return;
       }
+
+      // Real-time message:created updates (inbox preview/order/unread).
+      if (event.type === "message:created") {
+        const msg = event.message;
+        const convId = msg.conversationId;
+        const known = rowsRef.current.some((r) => r.conversation.id === convId);
+        if (!known) {
+          void loadInboxRef.current();
+          return;
+        }
+        setRows((prev) => {
+          const idx = prev.findIndex((r) => r.conversation.id === convId);
+          if (idx < 0) return prev;
+          const row = prev[idx];
+          const lastMessageAt = msg.createdAt;
+          const isOwn = msg.senderId === me.id;
+          const isSelected = selectedIdRef.current === convId;
+          // If viewing this conversation, mark as read locally; ThreadScreen will mark-read on server.
+          const myMember = row.myMember
+            ? {
+                ...row.myMember,
+                lastReadAt:
+                  isOwn || isSelected
+                    ? (row.myMember.lastReadAt && row.myMember.lastReadAt >= lastMessageAt ? row.myMember.lastReadAt : lastMessageAt)
+                    : row.myMember.lastReadAt,
+              }
+            : row.myMember;
+          const updated: Row = {
+            ...row,
+            conversation: {
+              ...row.conversation,
+              lastMessageAt,
+              updatedAt: lastMessageAt > row.conversation.updatedAt ? lastMessageAt : row.conversation.updatedAt,
+            },
+            myMember,
+          };
+          const next = prev.slice();
+          next.splice(idx, 1);
+          next.unshift(updated);
+          return next;
+        });
+      }
+    });
+    const offReconnect = ws.onReconnect(() => {
+      // Resync after drop: reload inbox (and presence best-effort). ThreadScreen handles its own resync.
+      void loadInboxRef.current();
+      void bootstrapPresence().then((presence) => {
+        if (Object.keys(presence).length > 0) {
+          setPresenceByConv((prev) => {
+            const next = { ...prev };
+            for (const [convId, users] of Object.entries(presence)) {
+              next[convId] = { ...(next[convId] ?? {}), ...users };
+            }
+            return next;
+          });
+        }
+      });
     });
     ws.connect();
     return () => {
       offStatus();
       offEvent();
+      offReconnect();
       ws.close();
     };
-  }, [ws]);
+  }, [ws, me.id]);
 
   async function loadInbox() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [convosRes, noteRes] = await Promise.all([listConversations(), getMyNote()]);
+      const [convosRes, noteRes, presenceSeed] = await Promise.all([
+        listConversations(),
+        getMyNote(),
+        bootstrapPresence(),
+      ]);
+      if (presenceSeed && Object.keys(presenceSeed).length > 0) {
+        setPresenceByConv((prev) => {
+          const next = { ...prev };
+          for (const [convId, users] of Object.entries(presenceSeed)) {
+            next[convId] = { ...(next[convId] ?? {}), ...users };
+          }
+          return next;
+        });
+      }
       const conversations = [...convosRes.items].sort((a, b) => {
         const at = a.lastMessageAt ?? a.updatedAt;
         const bt = b.lastMessageAt ?? b.updatedAt;
@@ -217,6 +296,10 @@ export function InboxScreen({ user, onSignOut }: Props) {
   }
 
   useEffect(() => {
+    loadInboxRef.current = loadInbox;
+  });
+
+  useEffect(() => {
     void loadInbox();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me.id]);
@@ -255,8 +338,10 @@ export function InboxScreen({ user, onSignOut }: Props) {
   }, [dmQuery, me.id]);
 
   function handleSignOut() {
+    // Best-effort server logout + live-end cleanup. ThreadScreen unmount cleanup sends live:end
+    // while WS is still open (child cleanup runs before parent cleanup closes WS).
+    void logout().catch(() => { /* best-effort */ });
     setAuthToken(null);
-    ws.close();
     onSignOut();
   }
 
@@ -585,16 +670,19 @@ export function InboxScreen({ user, onSignOut }: Props) {
               onConversationRead={handleConversationRead}
               ws={ws}
               peerUserId={selected.otherUserId}
-              peerPresent={
-                selected.otherUserId
-                  ? presenceByConv[selected.conversation.id]?.[selected.otherUserId] === "online"
-                  : false
-              }
+              peerPresent={(() => {
+                if (!selected.otherUserId) return false;
+                const st = presenceByConv[selected.conversation.id]?.[selected.otherUserId];
+                // Unknown presence: don't block Live (best-effort). Explicit offline blocks.
+                return st !== "offline";
+              })()}
               groupPeerUserIds={selected.members.map((m) => m.userId).filter((id) => id !== me.id)}
-              onlinePeerUserIds={Object.entries(presenceByConv[selected.conversation.id] ?? {})
-                .filter(([, st]) => st === "online")
-                .map(([id]) => id)
-                .filter((id) => id !== me.id)}
+              onlinePeerUserIds={(() => {
+                const known = presenceByConv[selected.conversation.id] ?? {};
+                const ids = selected.members.map((m) => m.userId).filter((id) => id !== me.id);
+                // Include peers known online or unknown (don't block Live on unknown presence).
+                return ids.filter((id) => known[id] !== "offline");
+              })()}
             />
           ) : (
             <>

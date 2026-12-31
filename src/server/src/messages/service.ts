@@ -4,7 +4,7 @@ import type { ErrorEnvelope, MessageDTO, SendMessageRequest, CursorPage } from "
 import { isSendMessageRequest } from "../../../shared/api.ts";
 import { authenticateBearer } from "../auth/service.ts";
 import { findConversationById, findMember, touchConversation } from "../db/repos/conversations.ts";
-import { createMessageIdempotent, findMessageById, listMessages } from "../db/repos/messages.ts";
+import { createMessageIdempotent, findMessageById, listMessages, NotConversationMemberError } from "../db/repos/messages.ts";
 import { findMediaAssetById } from "../db/repos/media.ts";
 
 export type ServiceResult<T> = { ok: true; value: T } | { ok: false; status: number; error: ErrorEnvelope };
@@ -140,15 +140,23 @@ export async function sendMessage(
   // Idempotency: repo enforces unique (sender_id, client_message_id). If an existing
   // row exists, return it as the original stored message (no second row).
   // Guard against clientMessageId reuse across different conversations by the same sender.
-  const result = await createMessageIdempotent(db, {
-    conversation_id: req.conversationId,
-    sender_id: senderId,
-    client_message_id: req.clientMessageId,
-    kind: req.mediaId ? (req.body && req.body.trim().length > 0 ? "media_text" : "media") : "text",
-    body: req.body ?? null,
-    media_id: req.mediaId ?? null,
-    reply_to_message_id: req.replyToMessageId ?? null,
-  });
+  let result;
+  try {
+    result = await createMessageIdempotent(db, {
+      conversation_id: req.conversationId,
+      sender_id: senderId,
+      client_message_id: req.clientMessageId,
+      kind: req.mediaId ? (req.body && req.body.trim().length > 0 ? "media_text" : "media") : "text",
+      body: req.body ?? null,
+      media_id: req.mediaId ?? null,
+      reply_to_message_id: req.replyToMessageId ?? null,
+    });
+  } catch (e) {
+    if (e instanceof NotConversationMemberError) {
+      return err(403, "forbidden", "You are not a member of this conversation.");
+    }
+    throw e;
+  }
 
   if (result.message.conversation_id !== req.conversationId) {
     return err(409, "client_message_id_conflict", "clientMessageId was already used for a different conversation.");

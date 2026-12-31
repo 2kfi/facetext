@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AuthScreen } from "./auth/AuthScreen";
 import { InboxScreen } from "./screens/InboxScreen";
-import { getMe } from "./api/client";
+import { getMe, setAuthToken } from "./api/client";
 import type { UserDTO } from "../../shared/api";
 import type { AuthResponse } from "../../shared/api";
 
@@ -21,6 +21,8 @@ export function App() {
       })
       .catch(() => {
         if (cancelled) return;
+        // Stale/invalid token: clear so we don't loop on a bad session.
+        setAuthToken(null);
         setView("auth");
       });
     return () => {

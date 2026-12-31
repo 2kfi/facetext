@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import type { Readable } from "node:stream";
@@ -136,5 +136,50 @@ export class LocalStorageAdapter implements StorageAdapter {
       throw e;
     }
     return createReadStream(full);
+  }
+
+  async putStream(storageKey: string, body: Readable, _contentType: string, maxBytes: number): Promise<number> {
+    const full = this.resolve(storageKey);
+    await fs.mkdir(path.dirname(full), { recursive: true });
+    const tmp = `${full}.tmp-${process.pid}-${Date.now()}`;
+    let size = 0;
+    let tooLarge = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const out = createWriteStream(tmp, { flags: "wx" });
+        let settled = false;
+        const finish = () => { if (!settled) { settled = true; resolve(); } };
+        const fail = (e: Error) => {
+          if (settled) return;
+          settled = true;
+          if (!body.destroyed) body.destroy();
+          if (!out.destroyed) out.destroy();
+          reject(e);
+        };
+        body.on("data", (chunk: Buffer | string) => {
+          if (tooLarge || settled) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          size += buf.length;
+          if (size > maxBytes) {
+            tooLarge = true;
+            fail(Object.assign(new Error("Upload exceeds allowed size."), { code: "BODY_TOO_LARGE" }));
+          }
+        });
+        body.on("error", (e) => { if (!out.destroyed) out.destroy(); fail(e as Error); });
+        out.on("error", (e) => { if (!body.destroyed) body.destroy(); fail(e as Error); });
+        out.on("finish", finish);
+        body.pipe(out, { end: true });
+      });
+      await fs.rename(tmp, full);
+      return size;
+    } catch (e) {
+      await fs.unlink(tmp).catch(() => {});
+      if (tooLarge || (e as { code?: string })?.code === "BODY_TOO_LARGE") {
+        const err = new Error("Upload exceeds allowed size.");
+        (err as { code?: string }).code = "BODY_TOO_LARGE";
+        throw err;
+      }
+      throw e;
+    }
   }
 }

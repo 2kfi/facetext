@@ -28,10 +28,14 @@ class WebRtcLiveCallTransport(
     private val eglBase: EglBase = EglBase.create(),
 ) : LiveCallTransport {
     private val factory: PeerConnectionFactory
+    @Volatile private var closed = false
     private var pc: PeerConnection? = null
     private var capturer: org.webrtc.CameraVideoCapturer? = null
     private var localVideoTrack: VideoTrack? = null
     private var localSource: org.webrtc.VideoSource? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var iceCandidateHandler: ((candidate: String, sdpMid: String?, sdpMLineIndex: Int?) -> Unit)? = null
+    private var remoteVideoTrackHandler: ((track: Any?) -> Unit)? = null
 
     init {
         val init = PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
@@ -48,8 +52,16 @@ class WebRtcLiveCallTransport(
         // SurfaceViewRenderer binding is UI-layer work; transport remains video-only.
     }
 
+    override fun setIceCandidateHandler(handler: ((candidate: String, sdpMid: String?, sdpMLineIndex: Int?) -> Unit)?) {
+        iceCandidateHandler = handler
+    }
+
+    override fun setRemoteVideoTrackHandler(handler: ((track: Any?) -> Unit)?) {
+        remoteVideoTrackHandler = handler
+    }
+
     override suspend fun startLocalVideoCapture() {
-        if (localVideoTrack != null) return
+        if (closed || localVideoTrack != null) return
         val enumerator = Camera2Enumerator(context)
         val device = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
             ?: enumerator.deviceNames.firstOrNull() ?: return
@@ -58,6 +70,7 @@ class WebRtcLiveCallTransport(
         val source = factory.createVideoSource(capturer.isScreencast)
         localSource = source
         val helper = SurfaceTextureHelper.create("CaptureThread", eglBase.eglBaseContext)
+        surfaceTextureHelper = helper
         capturer.initialize(helper, context, source.capturerObserver)
         capturer.startCapture(720, 1280, 30)
         val track = factory.createVideoTrack("video0", source)
@@ -66,8 +79,8 @@ class WebRtcLiveCallTransport(
         pc?.addTrack(track, listOf("stream0"))
     }
 
-    private fun ensurePc(config: RtcConfig, onIce: ((IceCandidate) -> Unit)? = null) {
-        if (pc != null) return
+    private fun ensurePc(config: RtcConfig) {
+        if (pc != null || closed) return
         val ice = config.iceServers.map { server ->
             val b = PeerConnection.IceServer.builder(server.urls)
             server.username?.let { b.setUsername(it) }
@@ -78,8 +91,15 @@ class WebRtcLiveCallTransport(
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
         pc = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
-            override fun onIceCandidate(candidate: IceCandidate) { onIce?.invoke(candidate) }
-            override fun onTrack(transceiver: RtpTransceiver?) {}
+            override fun onIceCandidate(candidate: IceCandidate) {
+                iceCandidateHandler?.invoke(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
+            }
+            override fun onTrack(transceiver: RtpTransceiver?) {
+                val track = transceiver?.receiver?.track()
+                if (track is VideoTrack) {
+                    runCatching { remoteVideoTrackHandler?.invoke(track) }
+                }
+            }
             override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {}
             override fun onIceConnectionReceivingChange(p0: Boolean) {}
@@ -89,7 +109,12 @@ class WebRtcLiveCallTransport(
             override fun onRemoveStream(p0: org.webrtc.MediaStream?) {}
             override fun onDataChannel(p0: org.webrtc.DataChannel?) {}
             override fun onRenegotiationNeeded() {}
-            override fun onAddTrack(p0: org.webrtc.RtpReceiver?, p1: Array<out org.webrtc.MediaStream>?) {}
+            override fun onAddTrack(p0: org.webrtc.RtpReceiver?, p1: Array<out org.webrtc.MediaStream>?) {
+                val track = p0?.track()
+                if (track is VideoTrack) {
+                    runCatching { remoteVideoTrackHandler?.invoke(track) }
+                }
+            }
         })
         localVideoTrack?.let { pc?.addTrack(it, listOf("stream0")) }
     }
@@ -129,21 +154,34 @@ class WebRtcLiveCallTransport(
     }
 
     override fun close() {
-        try { capturer?.stopCapture() } catch (_: Throwable) {}
-        capturer?.dispose(); capturer = null
-        localVideoTrack?.dispose(); localVideoTrack = null
-        localSource?.dispose(); localSource = null
-        pc?.close(); pc?.dispose(); pc = null
+        if (closed) return
+        closed = true
+        iceCandidateHandler = null
+        remoteVideoTrackHandler = null
+        runCatching { capturer?.stopCapture() }
+        runCatching { capturer?.dispose() }
+        capturer = null
+        runCatching { surfaceTextureHelper?.dispose() }
+        surfaceTextureHelper = null
+        runCatching { localVideoTrack?.dispose() }
+        localVideoTrack = null
+        runCatching { localSource?.dispose() }
+        localSource = null
+        runCatching { pc?.close() }
+        runCatching { pc?.dispose() }
+        pc = null
+        runCatching { factory.dispose() }
+        runCatching { eglBase.release() }
     }
 }
 
 private suspend fun PeerConnection.createSessionDescriptionAwait(constraints: MediaConstraints, create: Boolean): SessionDescription =
     suspendCancellableCoroutine { cont ->
         val obs = object : SdpObserver {
-            override fun onCreateSuccess(sdp: SessionDescription) { cont.resume(sdp) }
+            override fun onCreateSuccess(sdp: SessionDescription) { if (cont.isActive) cont.resume(sdp) }
             override fun onSetSuccess() {}
-            override fun onCreateFailure(error: String) { cont.resumeWithException(IllegalStateException(error)) }
-            override fun onSetFailure(error: String) { cont.resumeWithException(IllegalStateException(error)) }
+            override fun onCreateFailure(error: String) { if (cont.isActive) cont.resumeWithException(IllegalStateException(error)) }
+            override fun onSetFailure(error: String) { if (cont.isActive) cont.resumeWithException(IllegalStateException(error)) }
         }
         if (create) createOffer(obs, constraints) else createAnswer(obs, constraints)
     }
@@ -152,9 +190,9 @@ private suspend fun PeerConnection.setLocalDescriptionAwait(sdp: SessionDescript
     suspendCancellableCoroutine<Unit> { cont ->
         setLocalDescription(object : SdpObserver {
             override fun onCreateSuccess(p0: SessionDescription?) {}
-            override fun onSetSuccess() { cont.resume(Unit) }
-            override fun onCreateFailure(error: String) { cont.resumeWithException(IllegalStateException(error)) }
-            override fun onSetFailure(error: String) { cont.resumeWithException(IllegalStateException(error)) }
+            override fun onSetSuccess() { if (cont.isActive) cont.resume(Unit) }
+            override fun onCreateFailure(error: String) { if (cont.isActive) cont.resumeWithException(IllegalStateException(error)) }
+            override fun onSetFailure(error: String) { if (cont.isActive) cont.resumeWithException(IllegalStateException(error)) }
         }, sdp)
     }
 
@@ -162,8 +200,8 @@ private suspend fun PeerConnection.setRemoteDescriptionAwait(sdp: SessionDescrip
     suspendCancellableCoroutine<Unit> { cont ->
         setRemoteDescription(object : SdpObserver {
             override fun onCreateSuccess(p0: SessionDescription?) {}
-            override fun onSetSuccess() { cont.resume(Unit) }
-            override fun onCreateFailure(error: String) { cont.resumeWithException(IllegalStateException(error)) }
-            override fun onSetFailure(error: String) { cont.resumeWithException(IllegalStateException(error)) }
+            override fun onSetSuccess() { if (cont.isActive) cont.resume(Unit) }
+            override fun onCreateFailure(error: String) { if (cont.isActive) cont.resumeWithException(IllegalStateException(error)) }
+            override fun onSetFailure(error: String) { if (cont.isActive) cont.resumeWithException(IllegalStateException(error)) }
         }, sdp)
     }

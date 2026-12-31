@@ -8,16 +8,31 @@ const WS_URL =
   configuredWsUrl ||
   `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws`;
 
-export type WsStatus = "idle" | "connecting" | "open" | "closed" | "error";
+export type WsStatus = "idle" | "connecting" | "open" | "closed" | "error" | "reconnecting";
 
 type Listener = (event: WsEvent) => void;
 type StatusListener = (status: WsStatus) => void;
+type VoidListener = () => void;
+
+const RECONNECT_BASE_MS = 500;
+const RECONNECT_MAX_MS = 15000;
+
+function jitteredBackoff(attempt: number): number {
+  const exp = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.max(0, attempt));
+  const jitter = 0.5 + Math.random(); // 0.5x .. 1.5x
+  return Math.round(exp * jitter);
+}
 
 export class WsClient {
   private socket: WebSocket | null = null;
   private listeners = new Set<Listener>();
   private statusListeners = new Set<StatusListener>();
+  private reconnectListeners = new Set<VoidListener>();
   private manualClose = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private hasOpenedBefore = false;
+  private shouldReconnect = false;
 
   connect(): void {
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
@@ -25,7 +40,14 @@ export class WsClient {
     }
 
     this.manualClose = false;
-    this.setStatus("connecting");
+    this.shouldReconnect = true;
+    this.clearReconnectTimer();
+    this.openSocket(this.hasOpenedBefore ? "reconnecting" : "connecting");
+  }
+
+  private openSocket(initialStatus: "connecting" | "reconnecting"): void {
+    if (this.manualClose) return;
+    this.setStatus(initialStatus);
 
     const url = new URL(WS_URL);
     const token = getAuthToken();
@@ -37,7 +59,14 @@ export class WsClient {
     this.socket = ws;
 
     ws.onopen = () => {
-      if (this.socket === ws) this.setStatus("open");
+      if (this.socket !== ws) return;
+      const wasReconnect = this.hasOpenedBefore;
+      this.reconnectAttempt = 0;
+      this.hasOpenedBefore = true;
+      this.setStatus("open");
+      if (wasReconnect) {
+        for (const listener of this.reconnectListeners) listener();
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -53,22 +82,60 @@ export class WsClient {
     };
 
     ws.onerror = () => {
-      if (this.socket === ws) this.setStatus("error");
+      if (this.socket !== ws) return;
+      // Let onclose handle reconnect/status to avoid double transitions.
     };
 
     ws.onclose = () => {
-      if (this.socket === ws) {
-        this.socket = null;
-        this.setStatus(this.manualClose ? "closed" : "error");
+      if (this.socket !== ws) return;
+      this.socket = null;
+      if (this.manualClose || !this.shouldReconnect) {
+        this.setStatus("closed");
+        return;
       }
+      this.scheduleReconnect();
     };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.manualClose || !this.shouldReconnect) return;
+    this.clearReconnectTimer();
+    const delay = jitteredBackoff(this.reconnectAttempt);
+    this.reconnectAttempt += 1;
+    this.setStatus("reconnecting");
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.manualClose || !this.shouldReconnect) return;
+      // Defensive: if a socket appeared, don't open another.
+      if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      this.openSocket("reconnecting");
+    }, delay);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   close(): void {
     this.manualClose = true;
-    this.socket?.close();
+    this.shouldReconnect = false;
+    this.clearReconnectTimer();
+    const ws = this.socket;
     this.socket = null;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      try { ws.close(); } catch { /* ignore */ }
+    }
     this.setStatus("closed");
+  }
+
+  /** True when the underlying socket is open. */
+  isOpen(): boolean {
+    return this.socket?.readyState === WebSocket.OPEN;
   }
 
   send(event: WsEvent): void {
@@ -86,6 +153,12 @@ export class WsClient {
   onStatus(listener: StatusListener): () => void {
     this.statusListeners.add(listener);
     return () => this.statusListeners.delete(listener);
+  }
+
+  /** Fires when the socket re-opens after a prior successful connection. */
+  onReconnect(listener: VoidListener): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
   }
 
   private setStatus(status: WsStatus): void {

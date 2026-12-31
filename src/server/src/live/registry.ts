@@ -181,6 +181,7 @@ export class LiveSessionRegistry {
     if (wasParticipant && input.userId !== s.hostUserId) {
       // Non-host participant declining acts as leave.
       s.participants.delete(input.userId);
+      this.clearReconnectTimer(s.sessionId, input.userId);
       this.clearDraftState(s.sessionId, input.userId);
     }
 

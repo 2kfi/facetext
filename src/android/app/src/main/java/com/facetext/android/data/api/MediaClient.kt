@@ -85,40 +85,52 @@ class MediaClient(
         }
 
         val initialUrl = "$apiOrigin/media/$mediaId/download"
-        val result = fetchBytesFollowingRedirect(initialUrl)
-        val ext = extForMime(result.mimeType)
         val tmp = File(dir, "$mediaId.tmp")
-        val out = File(dir, "$mediaId.$ext")
-        tmp.writeBytes(result.bytes)
-        if (!tmp.renameTo(out)) {
-            // rename can fail across mounts; copy fallback
-            tmp.copyTo(out, overwrite = true)
+        try {
+            val mime = fetchToFileFollowingRedirect(initialUrl, tmp)
+            val ext = extForMime(mime)
+            val out = File(dir, "$mediaId.$ext")
+            if (out.exists()) out.delete()
+            if (!tmp.renameTo(out)) {
+                // rename can fail across mounts; copy fallback
+                tmp.copyTo(out, overwrite = true)
+                tmp.delete()
+            }
+            return DownloadedMedia(out, mime)
+        } catch (t: Throwable) {
             tmp.delete()
+            throw if (t is IOException) t else IOException("Download failed.", t)
         }
-        return DownloadedMedia(out, result.mimeType)
     }
 
-    private data class BytesResult(val bytes: ByteArray, val mimeType: String)
-
-    private fun fetchBytesFollowingRedirect(url: String): BytesResult {
+    private fun fetchToFileFollowingRedirect(url: String, dest: File): String {
         var current = url
         var auth = tokenStore.getToken()
-        repeat(3) {
-            val req = Request.Builder().url(current).get().apply {
-                if (isApiOrigin(current) && auth != null) header("Authorization", "Bearer $auth")
-            }.build()
-            http.newCall(req).execute().use { res ->
+        repeat(4) { attempt ->
+            val reqBuilder = Request.Builder().url(current).get()
+            if (isApiOrigin(current) && auth != null) reqBuilder.header("Authorization", "Bearer $auth")
+            http.newCall(reqBuilder.build()).execute().use { res ->
                 if (res.code in 300..399) {
                     val loc = res.header("Location") ?: throw IOException("Missing redirect.")
+                    val resolved = res.request.url.resolve(loc) ?: throw IOException("Invalid redirect.")
+                    val scheme = resolved.scheme.lowercase(Locale.US)
+                    if (scheme != "http" && scheme != "https") {
+                        throw IOException("Unsupported redirect scheme.")
+                    }
                     // Do not forward bearer to a different origin (e.g. S3 presigned URL).
-                    if (!isApiOrigin(loc)) auth = null
-                    current = loc
+                    if (!isApiOrigin(resolved.toString())) auth = null
+                    current = resolved.toString()
+                    if (attempt == 3) throw IOException("Too many redirects.")
                     return@repeat
                 }
                 if (!res.isSuccessful) throw IOException("Download failed (${res.code}).")
-                val body = res.body?.bytes() ?: throw IOException("Empty download.")
-                val mime = normalizeMime(res.header("Content-Type")?.substringBefore(';') ?: "application/octet-stream")
-                return BytesResult(body, mime)
+                val body = res.body ?: throw IOException("Empty download.")
+                dest.outputStream().use { out ->
+                    body.byteStream().use { input ->
+                        input.copyTo(out)
+                    }
+                }
+                return normalizeMime(res.header("Content-Type")?.substringBefore(';') ?: "application/octet-stream")
             }
         }
         throw IOException("Too many redirects.")
@@ -138,18 +150,28 @@ class MediaClient(
             }
         }
         if (size <= 0L) {
-            // Fallback: read stream length (small enough files; size caps enforced server-side too).
-            resolver.openInputStream(uri)?.use { input ->
-                var total = 0L
-                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    total += n
-                    if (total > MAX_CLIENT_READ_BYTES) break
-                }
-                size = total
-            }
+            // Cheap fallback: avoid blocking full-stream scans on the UI thread.
+            size = runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    afd.length.takeIf { it > 0L } ?: afd.parcelFileDescriptor?.statSize?.takeIf { it > 0L } ?: -1L
+                } ?: -1L
+            }.getOrDefault(-1L)
+        }
+        if (size <= 0L) {
+            // Last resort (bounded): stream-count but cap bytes read.
+            size = runCatching {
+                resolver.openInputStream(uri)?.use { input ->
+                    var total = 0L
+                    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_CLIENT_READ_BYTES) break
+                    }
+                    total
+                } ?: -1L
+            }.getOrDefault(-1L)
         }
         return name to size
     }

@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +88,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -100,14 +102,18 @@ fun ThreadScreen(
     var lastCount by remember { mutableIntStateOf(-1) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
 
     fun pickAndSend(uri: Uri?) {
         if (uri == null) return
-        try {
-            val picked = viewModel.readPickedMedia(uri)
+        scope.launch {
+            val picked = runCatching {
+                withContext(Dispatchers.IO) { viewModel.readPickedMedia(uri) }
+            }.getOrElse {
+                viewModel.reportUploadError("Unsupported or unreadable file.")
+                return@launch
+            }
             viewModel.sendMedia(picked)
-        } catch (_: Exception) {
-            viewModel.reportUploadError("Unsupported or unreadable file.")
         }
     }
 
@@ -685,7 +691,12 @@ private fun MediaAttachment(
 
 @Composable
 private fun ImageAttachment(path: String, textColor: Color, onDownload: () -> Unit) {
-    val bitmap = remember(path) { decodeBitmap(path) }
+    var bitmap by remember(path) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var loaded by remember(path) { mutableStateOf(false) }
+    LaunchedEffect(path) {
+        bitmap = withContext(Dispatchers.IO) { decodeBitmap(path) }
+        loaded = true
+    }
     Column {
         if (bitmap != null) {
             Image(
@@ -698,7 +709,11 @@ private fun ImageAttachment(path: String, textColor: Color, onDownload: () -> Un
                 contentScale = ContentScale.Crop,
             )
         } else {
-            Text("Photo unavailable", style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
+            Text(
+                if (loaded) "Photo unavailable" else "Loading photo...",
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor.copy(alpha = 0.85f),
+            )
         }
         TextButton(onClick = onDownload) { Text("Download") }
     }
@@ -707,6 +722,8 @@ private fun ImageAttachment(path: String, textColor: Color, onDownload: () -> Un
 @Composable
 private fun AudioAttachment(path: String, textColor: Color, onDownload: () -> Unit) {
     var playing by remember(path) { mutableStateOf(false) }
+    var preparing by remember(path) { mutableStateOf(false) }
+    var prepared by remember(path) { mutableStateOf(false) }
     var playerError by remember(path) { mutableStateOf<String?>(null) }
     val player = remember(path) { MediaPlayer() }
 
@@ -723,32 +740,50 @@ private fun AudioAttachment(path: String, textColor: Color, onDownload: () -> Un
             Text(playerError ?: "", style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.85f))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = {
-                try {
-                    if (playing) {
-                        player.pause()
-                        playing = false
-                    } else {
-                        // Resume if prepared+paused, otherwise start fresh.
-                        val resumed = runCatching {
+            TextButton(
+                onClick = {
+                    try {
+                        if (playing) {
+                            player.pause()
+                            playing = false
+                        } else if (prepared) {
                             player.start()
-                            true
-                        }.getOrDefault(false)
-                        if (!resumed) {
+                            playing = true
+                            playerError = null
+                        } else if (!preparing) {
+                            preparing = true
+                            playerError = null
                             player.reset()
                             player.setDataSource(path)
-                            player.prepare()
+                            player.setOnPreparedListener { mp ->
+                                preparing = false
+                                prepared = true
+                                runCatching { mp.start() }
+                                    .onSuccess { playing = true }
+                                    .onFailure {
+                                        playing = false
+                                        playerError = "Could not play audio."
+                                    }
+                            }
                             player.setOnCompletionListener { playing = false }
-                            player.start()
+                            player.setOnErrorListener { _, _, _ ->
+                                preparing = false
+                                prepared = false
+                                playing = false
+                                playerError = "Could not play audio."
+                                true
+                            }
+                            player.prepareAsync()
                         }
-                        playing = true
-                        playerError = null
+                    } catch (_: Exception) {
+                        preparing = false
+                        prepared = false
+                        playing = false
+                        playerError = "Could not play audio."
                     }
-                } catch (_: Exception) {
-                    playing = false
-                    playerError = "Could not play audio."
-                }
-            }) { Text(if (playing) "Pause" else "Play") }
+                },
+                enabled = !preparing,
+            ) { Text(if (preparing) "Loading..." else if (playing) "Pause" else "Play") }
             TextButton(onClick = onDownload) { Text("Download") }
         }
     }

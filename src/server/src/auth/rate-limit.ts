@@ -17,32 +17,32 @@ export class RateLimiter {
   }
 
   check(key: string, now = Date.now()): RateLimitResult {
-    this.pruneIfLarge(now);
-    const b = this.buckets.get(key);
-    if (!b || b.resetAt <= now) {
-      this.buckets.set(key, { count: 1, resetAt: now + this.windowMs });
+    const existing = this.buckets.get(key);
+    if (existing && existing.resetAt > now) {
+      // Touch on check: preserve active bucket and refresh insertion order.
+      this.buckets.delete(key);
+      this.buckets.set(key, existing);
+      if (existing.count >= this.limit) {
+        return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)) };
+      }
+      existing.count += 1;
       return { ok: true, retryAfterSeconds: 0 };
     }
-    if (b.count >= this.limit) {
-      return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((b.resetAt - now) / 1000)) };
+    if (existing) this.buckets.delete(key);
+
+    // Bound growth: prune expired; if still full, reject new keys instead of evicting active buckets.
+    if (this.buckets.size >= this.maxBuckets) this.pruneExpired(now);
+    if (this.buckets.size >= this.maxBuckets) {
+      return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil(this.windowMs / 1000)) };
     }
-    b.count += 1;
+
+    this.buckets.set(key, { count: 1, resetAt: now + this.windowMs });
     return { ok: true, retryAfterSeconds: 0 };
   }
 
-  private pruneIfLarge(now: number): void {
-    if (this.buckets.size <= this.maxBuckets) return;
+  private pruneExpired(now: number): void {
     for (const [k, b] of this.buckets) {
       if (b.resetAt <= now) this.buckets.delete(k);
-    }
-    // shortcut: when still oversized after expiry prune, drop oldest entries; limits memory, upgrade to LRU if needed
-    if (this.buckets.size <= this.maxBuckets) return;
-    const over = this.buckets.size - this.maxBuckets;
-    let i = 0;
-    for (const k of this.buckets.keys()) {
-      this.buckets.delete(k);
-      i += 1;
-      if (i >= over) break;
     }
   }
 }

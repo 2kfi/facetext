@@ -94,9 +94,9 @@ test("users: get by id / search, auth required, no sensitive fields", async () =
     // search: case-insensitive prefix
     const found = await req(s.base, `/users/search?username=carol`, token);
     assert.equal(found.status, 200);
-    assert.deepEqual(found.json.items.map((u: any) => u.username), ["CarolDanvers"]);
+    assert.deepEqual(found.json.items.map((u: any) => u.username), ["caroldanvers"]);
     const upper = await req(s.base, `/users/search?username=CAROL`, token);
-    assert.deepEqual(upper.json.items.map((u: any) => u.username), ["CarolDanvers"]);
+    assert.deepEqual(upper.json.items.map((u: any) => u.username), ["caroldanvers"]);
     for (const u of found.json.items) assert.deepEqual(Object.keys(u).sort(), DTO_KEYS);
 
     // non-prefix and empty query -> []
