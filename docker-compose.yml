@@ -1,0 +1,38 @@
+# FaceText app: single image serving the Web UI + API (+ WS) on one port.
+# For local Postgres/Coturn infra, see infra/docker-compose.yml.
+#
+# Usage:
+#   docker compose up --build
+#   open http://localhost:3000
+#
+# Data (SQLite DB + local media) persists in the `facetext_data` volume.
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: facetext:local
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      PORT: 3000
+      DB_PATH: /data/facetext.sqlite
+      MEDIA_LOCAL_DIR: /data/media
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+      # TURN (optional, needed for real cross-network calls). Use the SAME secret as coturn.
+      # TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-}
+      # TURN_URLS: ${TURN_URLS:-turn:localhost:3478?transport=udp,turn:localhost:3478?transport=tcp}
+      # TURN_CRED_TTL_SECONDS: ${TURN_CRED_TTL_SECONDS:-3600}
+      # S3-compatible media storage (optional; overrides local media dir when S3_ENDPOINT is set)
+      # S3_ENDPOINT: ${S3_ENDPOINT:-}
+      # S3_BUCKET: ${S3_BUCKET:-}
+      # S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      # S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      # S3_REGION: ${S3_REGION:-us-east-1}
+    volumes:
+      - facetext_data:/data
+    restart: unless-stopped
+
+volumes:
+  facetext_data:

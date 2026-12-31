@@ -18,10 +18,9 @@ import type {
 import type { RtcConfig } from "../../../shared/rtc-config";
 import type { ReactionDTO } from "../../../shared/api";
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000").replace(
-  /\/$/,
-  "",
-);
+// Default to same-origin so the web UI works when served beside the API (Docker/single-host).
+// For split dev (Vite on :5173, API on :3000) set VITE_API_BASE_URL explicitly.
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
 // Memory-only token: avoids localStorage. Refresh loses bearer-token sessions unless
 // the server also sets an httpOnly session cookie (credentials included). See report.

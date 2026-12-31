@@ -1,0 +1,15 @@
+.git
+.github
+.opencode
+**/node_modules
+**/dist
+**/*.sqlite
+**/*.sqlite-shm
+**/*.sqlite-wal
+**/.DS_Store
+**/npm-debug.log*
+**/.env
+**/.env.*
+infra/coturn/certs
+src/android
+docs/screenshots

@@ -68,6 +68,13 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/path/to/android-sdk ./gradl
 ```
 APK: `src/android/app/build/outputs/apk/debug/app-debug.apk`
 
+### Docker (web UI + API in one image)
+```bash
+docker compose up --build
+# open http://localhost:3000
+```
+Builds a single image (web built, then served by the Node server) and runs it on port 3000. The web UI and API/WS share the same origin, so no CORS or separate web server is needed. SQLite + local media persist in the `facetext_data` volume (`/data`). Configure via env vars (`PUBLIC_BASE_URL`, `TURN_*`, `S3_*`, etc.). For Postgres/Coturn, see [`infra/`](infra/).
+
 ## TURN / real calls
 Real cross-network video needs Coturn + reachable host config. See:
 - [`docs/START.md`](docs/START.md) — local/dev startup
