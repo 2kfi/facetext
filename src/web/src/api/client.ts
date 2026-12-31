@@ -97,6 +97,18 @@ export function getMe(): Promise<MeResponse> {
   return request<MeResponse>("/me");
 }
 
+export async function getUser(id: string): Promise<UserDTO> {
+  const res = await request<{ user: UserDTO }>(`/users/${encodeURIComponent(id)}`);
+  return res.user;
+}
+
+export async function searchUsers(username: string): Promise<UserDTO[]> {
+  const res = await request<{ items: UserDTO[] }>(
+    `/users/search?username=${encodeURIComponent(username)}`,
+  );
+  return res.items;
+}
+
 export function patchMe(input: UpdateMeRequest): Promise<MeResponse> {
   return request<MeResponse>("/me", {
     method: "PATCH",

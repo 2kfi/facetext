@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ConversationDTO, MemberDTO, NoteDTO, UserDTO } from "../../../shared/api";
 import {
   ApiClientError,
@@ -6,9 +6,11 @@ import {
   createNote,
   deleteNote,
   getMyNote,
+  getUser,
   getUserNote,
   listConversationMembers,
   listConversations,
+  searchUsers,
   setAuthToken,
 } from "../api/client";
 import { WsClient, isPresenceUpdate, type WsStatus } from "../api/ws";
@@ -23,26 +25,24 @@ type Row = {
   members: MemberDTO[];
   myMember: MemberDTO | null;
   otherMember: MemberDTO | null;
-  label: string;
   otherUserId: string | null;
 };
 
 const MEMBER_FETCH_LIMIT = 20;
 const NOTE_USER_LIMIT = 20;
+const PROFILE_FETCH_LIMIT = 20;
+const SEARCH_DEBOUNCE_MS = 300;
 
-function shortId(id: string): string {
-  return id.slice(0, 8);
-}
-
-function labelFor(row: Pick<Row, "conversation" | "otherMember">, meId: string): string {
+function labelFor(
+  row: Pick<Row, "conversation" | "otherMember">,
+  otherUser: UserDTO | undefined,
+): string {
   if (row.conversation.kind === "group") {
     return row.conversation.title?.trim() || "Group";
   }
   if (row.otherMember?.nicknameOverride?.trim()) return row.otherMember.nicknameOverride.trim();
-  if (row.otherMember?.userId && row.otherMember.userId !== meId) {
-    // No username endpoint exists; show an honest fallback (not a fake username).
-    return `Direct message`;
-  }
+  if (otherUser?.username) return otherUser.username;
+  // Honest fallback only while the profile is pending or failed to load.
   return "Direct message";
 }
 
@@ -62,6 +62,18 @@ function formatTime(iso: string | null): string {
   return sameDay
     ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
     : d.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function UserAvatar({ user, label, large = false }: { user: UserDTO | undefined; label: string; large?: boolean }) {
+  return (
+    <div className={`avatar${large ? " avatar-lg" : ""}`} aria-hidden="true">
+      {user?.avatarUrl ? (
+        <img src={user.avatarUrl} alt="" className="avatar-img" />
+      ) : (
+        <span>{initials(label)}</span>
+      )}
+    </div>
+  );
 }
 
 function isUnread(row: Row): boolean {
@@ -91,11 +103,13 @@ export function InboxScreen({ user, onSignOut }: Props) {
   const [otherNotes, setOtherNotes] = useState<Record<string, NoteDTO | null>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
-  const [dmUserId, setDmUserId] = useState("");
-  const [dmUsername, setDmUsername] = useState("");
+  const [profiles, setProfiles] = useState<Record<string, UserDTO>>({});
+  const profilesRef = useRef<Record<string, UserDTO>>({});
+  const [dmQuery, setDmQuery] = useState("");
+  const [dmResults, setDmResults] = useState<UserDTO[]>([]);
+  const [dmSearching, setDmSearching] = useState(false);
   const [dmBusy, setDmBusy] = useState(false);
   const [dmError, setDmError] = useState<string | null>(null);
-  const [dmNotice, setDmNotice] = useState<string | null>(null);
 
   const ws = useMemo(() => new WsClient(), []);
 
@@ -142,17 +156,35 @@ export function InboxScreen({ user, onSignOut }: Props) {
         const myMember = members.find((m) => m.userId === me.id) ?? null;
         const otherMember =
           conversation.kind === "dm" ? members.find((m) => m.userId !== me.id) ?? null : null;
-        const rowBase = { conversation, otherMember };
         return {
           conversation,
           members,
           myMember,
           otherMember,
-          label: labelFor(rowBase, me.id),
           otherUserId: otherMember?.userId ?? null,
         };
       });
       setRows(nextRows);
+
+      // Real usernames/avatars for DM counterparts, bounded and cached so
+      // refreshes and re-renders do not refetch profiles already loaded.
+      const toFetchProfiles = Array.from(
+        new Set(nextRows.map((r) => r.otherUserId).filter((id): id is string => Boolean(id))),
+      )
+        .filter((id) => !profilesRef.current[id])
+        .slice(0, PROFILE_FETCH_LIMIT);
+      if (toFetchProfiles.length > 0) {
+        const profileResults = await Promise.allSettled(toFetchProfiles.map((id) => getUser(id)));
+        const fetched: Record<string, UserDTO> = {};
+        toFetchProfiles.forEach((id, i) => {
+          const r = profileResults[i];
+          if (r && r.status === "fulfilled") fetched[id] = r.value;
+        });
+        if (Object.keys(fetched).length > 0) {
+          profilesRef.current = { ...profilesRef.current, ...fetched };
+          setProfiles(profilesRef.current);
+        }
+      }
 
       const otherIds = Array.from(
         new Set(nextRows.map((r) => r.otherUserId).filter((id): id is string => Boolean(id))),
@@ -179,6 +211,39 @@ export function InboxScreen({ user, onSignOut }: Props) {
     void loadInbox();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me.id]);
+
+  // Debounced username search for the new-DM picker. Stale responses are
+  // dropped via the cancelled flag so an older query never overwrites a newer one.
+  useEffect(() => {
+    const query = dmQuery.trim();
+    if (!query) {
+      setDmResults([]);
+      setDmSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setDmSearching(true);
+    const timer = setTimeout(() => {
+      searchUsers(query)
+        .then((items) => {
+          if (cancelled) return;
+          setDmResults(items.filter((u) => u.id !== me.id));
+          setDmError(null);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setDmResults([]);
+          setDmError(errorMessage(err));
+        })
+        .finally(() => {
+          if (!cancelled) setDmSearching(false);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [dmQuery, me.id]);
 
   function handleSignOut() {
     setAuthToken(null);
@@ -220,28 +285,16 @@ export function InboxScreen({ user, onSignOut }: Props) {
     }
   }
 
-  async function handleStartDm(e: FormEvent) {
-    e.preventDefault();
+  async function startDmWith(target: UserDTO) {
     setDmError(null);
-    setDmNotice(null);
-    const userId = dmUserId.trim();
-    const username = dmUsername.trim();
-    if (!userId) {
-      // No user-search endpoint exists on server; be explicit instead of faking lookup.
-      if (username) {
-        setDmNotice(
-          "Username lookup is not available yet (missing GET /users?username= on server). Enter the person's user ID to start a DM now.",
-        );
-      } else {
-        setDmError("Enter a user ID to start a DM.");
-      }
-      return;
-    }
     setDmBusy(true);
     try {
-      const res = await createConversation({ kind: "dm", participantUserId: userId });
-      setDmUserId("");
-      setDmUsername("");
+      // Cache the picked profile so the new row shows it without a refetch.
+      profilesRef.current = { ...profilesRef.current, [target.id]: target };
+      setProfiles(profilesRef.current);
+      const res = await createConversation({ kind: "dm", participantUserId: target.id });
+      setDmQuery("");
+      setDmResults([]);
       await loadInbox();
       setSelectedId(res.conversation.id);
       setMobilePane("detail");
@@ -250,6 +303,20 @@ export function InboxScreen({ user, onSignOut }: Props) {
     } finally {
       setDmBusy(false);
     }
+  }
+
+  function handleStartDm(e: FormEvent) {
+    e.preventDefault();
+    const first = dmResults[0];
+    if (!first) {
+      setDmError("Search for a username, then select a person to message.");
+      return;
+    }
+    void startDmWith(first);
+  }
+
+  function rowLabel(row: Row): string {
+    return labelFor(row, row.otherUserId ? profiles[row.otherUserId] : undefined);
   }
 
   const selected = rows.find((r) => r.conversation.id === selectedId) ?? null;
@@ -347,7 +414,7 @@ export function InboxScreen({ user, onSignOut }: Props) {
                   noteUsers.map((id) => {
                     const note = otherNotes[id];
                     const row = rows.find((r) => r.otherUserId === id);
-                    const name = row?.label ?? `User ${shortId(id)}`;
+                    const name = row ? rowLabel(row) : (profiles[id]?.username ?? "Direct message");
                     return (
                       <button
                         key={id}
@@ -362,9 +429,7 @@ export function InboxScreen({ user, onSignOut }: Props) {
                         aria-label={row ? `Open conversation with ${name}` : name}
                       >
                         <div className="note-avatar-wrap">
-                          <div className="avatar avatar-lg" aria-hidden="true">
-                            <span>{initials(name)}</span>
-                          </div>
+                          <UserAvatar user={profiles[id]} label={name} large />
                           <div className={`note-bubble ${note ? "" : "note-bubble-empty"}`}>
                             {note ? note.text : "No note"}
                           </div>
@@ -384,37 +449,50 @@ export function InboxScreen({ user, onSignOut }: Props) {
               <h2 id="dm-title" className="section-title">New message</h2>
             </div>
             <form className="dm-form" onSubmit={handleStartDm}>
-              <label className="field dm-field">
-                <span className="field-label">Username (lookup unavailable)</span>
+              <label className="field dm-field" htmlFor="dm-search">
+                <span className="field-label">Search by username</span>
                 <input
+                  id="dm-search"
+                  type="search"
                   className="field-input"
-                  value={dmUsername}
-                  onChange={(e) => setDmUsername(e.target.value)}
-                  placeholder="Username"
+                  value={dmQuery}
+                  onChange={(e) => setDmQuery(e.target.value)}
+                  placeholder="Start typing a username"
                   autoCapitalize="none"
+                  autoComplete="off"
                   spellCheck={false}
-                />
-              </label>
-              <label className="field dm-field">
-                <span className="field-label">User ID</span>
-                <input
-                  className="field-input"
-                  value={dmUserId}
-                  onChange={(e) => setDmUserId(e.target.value)}
-                  placeholder="Paste user UUID"
-                  autoCapitalize="none"
-                  spellCheck={false}
+                  aria-describedby="dm-search-hint"
                 />
               </label>
               <button type="submit" className="primary-button dm-submit" disabled={dmBusy}>
                 {dmBusy ? "Starting..." : "Start DM"}
               </button>
             </form>
-            {dmNotice && <p className="notice" role="status">{dmNotice}</p>}
-            {dmError && <p className="field-error" role="alert">{dmError}</p>}
-            <p className="home-muted dm-help">
-              Username search needs a server endpoint (GET /users?username=). Until then, start a DM with a user ID.
+            <p className="home-muted dm-help" id="dm-search-hint">
+              {dmSearching ? "Searching..." : "Select a person to open a direct message."}
             </p>
+            {dmQuery.trim() && !dmSearching && dmResults.length === 0 && !dmError && (
+              <p className="home-muted" role="status">No users match &ldquo;{dmQuery.trim()}&rdquo;.</p>
+            )}
+            {dmResults.length > 0 && (
+              <ul className="user-picker-list" aria-label="Matching users">
+                {dmResults.map((u) => (
+                  <li key={u.id}>
+                    <button
+                      type="button"
+                      className="user-picker-row"
+                      onClick={() => void startDmWith(u)}
+                      disabled={dmBusy}
+                      aria-label={`Start direct message with ${u.username}`}
+                    >
+                      <UserAvatar user={u} label={u.username} />
+                      <span className="user-picker-name">{u.username}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {dmError && <p className="field-error" role="alert">{dmError}</p>}
           </div>
 
           <div className="conversations-section" aria-labelledby="conversations-title">
@@ -426,7 +504,7 @@ export function InboxScreen({ user, onSignOut }: Props) {
             {loading && <p className="home-muted">Loading conversations...</p>}
             {loadError && <p className="field-error" role="alert">{loadError}</p>}
             {!loading && !loadError && rows.length === 0 && (
-              <p className="home-muted empty-state">No conversations yet. Start a DM with a user ID.</p>
+              <p className="home-muted empty-state">No conversations yet. Search for a username above to start a DM.</p>
             )}
 
             <ul className="conversation-list">
@@ -434,6 +512,8 @@ export function InboxScreen({ user, onSignOut }: Props) {
                 const selectedRow = row.conversation.id === selectedId;
                 const unread = isUnread(row);
                 const when = formatTime(row.conversation.lastMessageAt);
+                const label = rowLabel(row);
+                const otherUser = row.otherUserId ? profiles[row.otherUserId] : undefined;
                 return (
                   <li key={row.conversation.id}>
                     <button
@@ -445,21 +525,22 @@ export function InboxScreen({ user, onSignOut }: Props) {
                       }}
                       aria-current={selectedRow ? "true" : undefined}
                     >
-                      <div className="avatar" aria-hidden="true">
-                        <span>{initials(row.label)}</span>
-                      </div>
+                      <UserAvatar user={otherUser} label={label} />
                       <div className="conversation-main">
                         <div className="conversation-top">
                           <span className={`conversation-name ${unread ? "unread" : ""}`}>
-                            {row.label}
+                            {label}
                           </span>
                           <span className="conversation-time">{when}</span>
                         </div>
                         <div className="conversation-bottom">
                           <span className="conversation-preview">
-                            {row.conversation.kind === "group" ? "Group" : "Direct message"}
+                            {row.conversation.kind === "group"
+                              ? "Group"
+                              : otherUser?.username
+                                ? `@${otherUser.username}`
+                                : "Direct message"}
                             {row.otherMember?.nicknameOverride ? ` · nickname set` : ""}
-                            {row.otherUserId ? ` · ${shortId(row.otherUserId)}` : ""}
                           </span>
                           {unread && <span className="unread-dot" aria-label="Unread activity"></span>}
                         </div>
@@ -485,13 +566,15 @@ export function InboxScreen({ user, onSignOut }: Props) {
             )}
             <div>
               <h2 className="pane-title detail-title">
-                {selected ? selected.label : "Select a conversation"}
+                {selected ? rowLabel(selected) : "Select a conversation"}
               </h2>
               <p className="home-muted">
                 {selected
                   ? selected.conversation.kind === "group"
                     ? "Group conversation"
-                    : "Direct message"
+                    : selected.otherUserId && profiles[selected.otherUserId]
+                      ? `@${profiles[selected.otherUserId].username}`
+                      : "Direct message"
                   : "Pick a conversation from the inbox."}
               </p>
             </div>
@@ -501,14 +584,16 @@ export function InboxScreen({ user, onSignOut }: Props) {
             <div className="detail-body">
               <div className="detail-card">
                 <div className="detail-row">
-                  <div className="avatar avatar-lg" aria-hidden="true">
-                    <span>{initials(selected.label)}</span>
-                  </div>
+                  <UserAvatar
+                    user={selected.otherUserId ? profiles[selected.otherUserId] : undefined}
+                    label={rowLabel(selected)}
+                    large
+                  />
                   <div>
-                    <p className="detail-name">{selected.label}</p>
+                    <p className="detail-name">{rowLabel(selected)}</p>
                     <p className="home-muted">
-                      {selected.otherUserId
-                        ? `User ID: ${selected.otherUserId}`
+                      {selected.otherUserId && profiles[selected.otherUserId]
+                        ? `@${profiles[selected.otherUserId].username}`
                         : `Conversation ID: ${selected.conversation.id}`}
                     </p>
                   </div>
