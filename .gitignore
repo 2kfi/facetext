@@ -11,12 +11,15 @@
 *.db-journal
 *.db-wal
 *.db-shm
-data/
+/data/
+src/server/data/
 
-# Uploaded media (local dev)
-uploads/
-media/
-storage/
+# Uploaded media (local dev) — anchored: unanchored patterns would ignore
+# legitimate source dirs (e.g. src/android/.../data/, src/server/src/storage/)
+/uploads/
+src/server/uploads/
+/media/
+/storage/
 
 # Build outputs / dependencies
 node_modules/

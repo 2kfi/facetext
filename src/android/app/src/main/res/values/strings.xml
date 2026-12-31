@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">FaceText</string>
+    <string name="login_title">Log in</string>
+    <string name="login_username">Username</string>
+    <string name="login_password">Password</string>
+    <string name="login_action">Continue</string>
+    <string name="login_error_generic">Could not log in. Check your details and try again.</string>
+    <string name="login_error_network">Network error. Check the server URL and connection.</string>
+</resources>
