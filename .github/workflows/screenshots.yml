@@ -60,39 +60,7 @@ jobs:
           # playwright package may not be installed locally in repo; use npx context
           npm exec --yes --package=playwright@1.49.0 -- node /tmp/shot.mjs
 
-      - name: Setup Java (Android)
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: ''
-
-      - name: Install Android SDK components
-        run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-34;google_apis;x86_64"
-          yes | sdkmanager --licenses || true
-
-      - name: Build Android debug APK
-        working-directory: src/android
-        run: ./gradlew :app:assembleDebug --console=plain
-
-      - name: Capture Android screenshot (emulator)
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          disable-animations: true
-          script: |
-            adb install -r src/android/app/build/outputs/apk/debug/app-debug.apk
-            adb shell am start -n com.facetext.android/.MainActivity
-            sleep 8
-            adb exec-out screencap -p > docs/screenshots/android.png
+      # Android screenshot capture intentionally omitted (web-only CI capture per project decision).
 
       - name: Stop local servers
         if: always()
@@ -104,7 +72,7 @@ jobs:
         run: |
           git config user.name "2kfi"
           git config user.email "153372974+2kfi@users.noreply.github.com"
-          git add docs/screenshots/web.png docs/screenshots/android.png README.md
+          git add docs/screenshots/web.png README.md
           if git diff --staged --quiet; then
             echo "No screenshot changes"
             exit 0
