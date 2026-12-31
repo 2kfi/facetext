@@ -1,10 +1,14 @@
 # FaceText
 
-**DMs, but your face is in the room.**
+**FaceTime energy. Texting speed.**
 
-FaceText is an Instagram-DM-inspired messenger (Web + Android + Node server) where a normal chat can flip into a live, video-overlay session: peer video goes full screen, your camera floats as PiP, and messages/drafts hover over the call. Video-only by design — no mic, no audio track.
+FaceText is a DM app (Web + Android + Node server) that feels like Instagram DMs — but when a conversation gets real, you hit **Live** and the chat drops onto live video. Your friend’s camera fills the screen, yours floats in a PiP, and messages/drafts float over the call. **Video-only by design** (no mic, no audio tracks).
 
-> v1 status: real server + web app + Android source/app build. Live signaling/TURN config is wired and verified with real WS clients; real multi-device media proof needs a reachable TURN host (see docs).
+## What it is
+
+- **A messenger:** sign up, find people by username, start DMs/groups, send text/photos/video/voice files, react, reply.
+- **A live overlay chat:** start a live session inside a thread — WebRTC video + real-time drafts/reactions over the call.
+- **Self-hostable:** one server hosts the API + Web UI, with Docker support.
 
 ## Preview
 
@@ -25,18 +29,16 @@ FaceText is an Instagram-DM-inspired messenger (Web + Android + Node server) whe
 - **Reactions & themes:** persistent message reactions + per-conversation themes.
 - **Android:** Kotlin/Compose app (inbox/thread/media/reactions/live protocol UI). Video-only invariant: no `RECORD_AUDIO`.
 
-## Repo layout
+## Run it (Docker, easiest)
 
-```text
-src/shared/   # typed API + WS/live contracts (source of truth)
-src/server/   # Node/TS server (HTTP + WS + DB + media + TURN creds)
-src/web/      # Vite/React web client
-src/android/  # Native Android (Kotlin + Compose)
-infra/        # docker-compose (Postgres + Coturn), coturn config
-docs/         # runbook + start guide
+```bash
+docker compose up --build
+# open http://localhost:3000
 ```
 
-## Quick start (local dev)
+Single image serves **Web UI + API + WS** on one port. Data persists in a Docker volume. See [`docker-compose.yml`](docker-compose.yml) / [`Dockerfile`](Dockerfile).
+
+## Run it (dev)
 
 ### 1) Prereqs
 - Node.js 22+
@@ -47,7 +49,7 @@ docs/         # runbook + start guide
 ### 2) Server
 ```bash
 cd src/server
-npm ci
+npm install
 DB_PATH=./facetext.dev.sqlite PORT=3000 node --experimental-strip-types src/index.ts
 ```
 Server: `http://localhost:3000` (runs SQLite migrations on boot).
@@ -68,18 +70,22 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk ANDROID_HOME=/path/to/android-sdk ./gradl
 ```
 APK: `src/android/app/build/outputs/apk/debug/app-debug.apk`
 
-### Docker (web UI + API in one image)
-```bash
-docker compose up --build
-# open http://localhost:3000
-```
-Builds a single image (web built, then served by the Node server) and runs it on port 3000. The web UI and API/WS share the same origin, so no CORS or separate web server is needed. SQLite + local media persist in the `facetext_data` volume (`/data`). Configure via env vars (`PUBLIC_BASE_URL`, `TURN_*`, `S3_*`, etc.). For Postgres/Coturn, see [`infra/`](infra/).
-
 ## TURN / real calls
 Real cross-network video needs Coturn + reachable host config. See:
 - [`docs/START.md`](docs/START.md) — local/dev startup
 - [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — env, TURN, verification notes, known gaps
 - [`infra/`](infra/) — Postgres + Coturn compose
+
+## Repo layout
+
+```text
+src/shared/   # typed API + WS/live contracts (source of truth)
+src/server/   # Node/TS server (HTTP + WS + DB + media + TURN creds)
+src/web/      # Vite/React web client
+src/android/  # Native Android (Kotlin + Compose)
+infra/        # docker-compose (Postgres + Coturn), coturn config
+docs/         # runbook + start guide
+```
 
 ## Tests / checks
 
@@ -105,7 +111,3 @@ cd src/web && npm run build
 ## Docs
 - [Start guide](docs/START.md)
 - [Runbook](docs/RUNBOOK.md)
-- [Plan](.opencode/plan/plan.md) *(local planning artifact, if present)*
-
-## License
-No license file added yet. Add one before public distribution if needed.
