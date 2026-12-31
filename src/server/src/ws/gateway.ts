@@ -394,7 +394,11 @@ export function attachWebSocketGateway(
     if (!member) return sendWsError(conn, "forbidden", "Not a conversation member.");
 
     const sessionBefore = sessions.get(base.sessionId);
-    const participantIds = sessionBefore ? [...sessionBefore.participants] : [];
+    const recipients = new Set<string>();
+    if (sessionBefore) {
+      for (const id of sessionBefore.participants) recipients.add(id);
+      for (const id of sessionBefore.invited) recipients.add(id);
+    }
     // Client-initiated ends must not spoof server reasons (timeout/disconnected/error).
     const reason: "cancelled" | "ended-by-user" =
       sessionBefore?.state === "offered" && sessionBefore.hostUserId === conn.userId
@@ -415,7 +419,7 @@ export function attachWebSocketGateway(
       fromUserId: conn.userId,
       reason,
     };
-    for (const uid of participantIds) sendToUser(uid, payload);
+    for (const uid of recipients) sendToUser(uid, payload);
   }
 
   async function handleDraftUpdate(conn: Conn, event: JsonObject): Promise<void> {
