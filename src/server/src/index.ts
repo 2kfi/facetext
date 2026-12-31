@@ -18,6 +18,7 @@ import { handleMedia } from "./http/media.ts";
 import { LocalStorageAdapter } from "./storage/local.ts";
 import { S3StorageAdapter } from "./storage/s3.ts";
 import { startMediaSweepInterval } from "./media/service.ts";
+import { attachWebSocketGateway } from "./ws/gateway.ts";
 import { sendError } from "./auth/http.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -56,6 +57,8 @@ async function main(): Promise<void> {
       else res.end();
     }
   });
+
+  attachWebSocketGateway(server, db);
 
   server.listen(PORT, () => {
     // eslint-disable-next-line no-console

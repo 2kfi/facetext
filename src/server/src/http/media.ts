@@ -11,7 +11,7 @@ export interface MediaRouteDeps {
   db: Db;
   storage: StorageAdapter;
   /** Public base URL (e.g. https://api.example.com). Used for local upload URL. */
-  publicBaseUrl?: string;
+  publicBaseUrl?: string | undefined;
 }
 
 export function registerMediaRoutes(deps: MediaRouteDeps) {
