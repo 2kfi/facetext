@@ -61,7 +61,10 @@ jobs:
         with:
           node-version: '22'
       - name: Typecheck shared
-        run: npx -p typescript tsc -p src/shared/tsconfig.json --noEmit
+        run: >-
+          npx -p typescript tsc --noEmit --strict --esModuleInterop --skipLibCheck
+          --module nodenext --moduleResolution nodenext --target es2022
+          src/shared/api.ts src/shared/ws-events.ts src/shared/live-session.ts src/shared/rtc-config.ts
 
   android:
     name: android (assembleDebug)
@@ -76,6 +79,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - name: Install SDK components
         run: sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0"
       - name: Accept licenses
