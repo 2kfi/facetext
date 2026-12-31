@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AuthScreen } from "./auth/AuthScreen";
-import { HomeScreen } from "./screens/HomeScreen";
+import { InboxScreen } from "./screens/InboxScreen";
 import { getMe } from "./api/client";
 import type { UserDTO } from "../../shared/api";
 import type { AuthResponse } from "../../shared/api";
@@ -52,5 +52,5 @@ export function App() {
     return <AuthScreen onAuthed={handleAuthed} />;
   }
 
-  return <HomeScreen user={user} onSignOut={handleSignOut} />;
+  return <InboxScreen user={user} onSignOut={handleSignOut} />;
 }

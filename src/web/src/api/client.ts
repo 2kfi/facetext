@@ -1,6 +1,17 @@
 import type { ErrorEnvelope, UserDTO } from "../../../shared/api";
 import { isErrorEnvelope } from "../../../shared/api";
-import type { AuthResponse, LoginRequest, MeResponse, SignupRequest, UpdateMeRequest } from "../../../shared/api";
+import type {
+  AuthResponse,
+  ConversationDTO,
+  CreateConversationRequest,
+  CreateNoteRequest,
+  LoginRequest,
+  MeResponse,
+  MemberDTO,
+  NoteDTO,
+  SignupRequest,
+  UpdateMeRequest,
+} from "../../../shared/api";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000").replace(
   /\/$/,
@@ -91,4 +102,42 @@ export function patchMe(input: UpdateMeRequest): Promise<MeResponse> {
     method: "PATCH",
     body: JSON.stringify(input),
   });
+}
+
+export function listConversations(): Promise<{ items: ConversationDTO[] }> {
+  return request<{ items: ConversationDTO[] }>("/conversations");
+}
+
+export function getConversation(conversationId: string): Promise<{ conversation: ConversationDTO }> {
+  return request<{ conversation: ConversationDTO }>(`/conversations/${encodeURIComponent(conversationId)}`);
+}
+
+export function listConversationMembers(conversationId: string): Promise<{ items: MemberDTO[] }> {
+  return request<{ items: MemberDTO[] }>(`/conversations/${encodeURIComponent(conversationId)}/members`);
+}
+
+export function createConversation(input: CreateConversationRequest): Promise<{ conversation: ConversationDTO }> {
+  return request<{ conversation: ConversationDTO }>("/conversations", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function getMyNote(): Promise<{ note: NoteDTO | null }> {
+  return request<{ note: NoteDTO | null }>("/notes/me");
+}
+
+export function getUserNote(userId: string): Promise<{ note: NoteDTO | null }> {
+  return request<{ note: NoteDTO | null }>(`/notes/user/${encodeURIComponent(userId)}`);
+}
+
+export function createNote(input: CreateNoteRequest): Promise<{ note: NoteDTO }> {
+  return request<{ note: NoteDTO }>("/notes", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function deleteNote(noteId: string): Promise<void> {
+  return request<void>(`/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" });
 }
