@@ -79,9 +79,11 @@ export async function handleMedia(
       res.setHeader("x-content-type-options", "nosniff");
       res.setHeader("cache-control", "private, no-store");
       await new Promise<void>((resolve, reject) => {
-        stream.on("error", reject);
-        res.on("error", reject);
-        res.on("finish", resolve);
+        const cleanup = () => { if (!stream.destroyed) stream.destroy(); };
+        stream.on("error", (e) => { cleanup(); reject(e); });
+        res.on("error", (e) => { cleanup(); reject(e); });
+        res.on("close", () => { cleanup(); resolve(); });
+        res.on("finish", () => { cleanup(); resolve(); });
         stream.pipe(res);
       }).catch(() => {
         if (!res.writableEnded) res.destroy();
