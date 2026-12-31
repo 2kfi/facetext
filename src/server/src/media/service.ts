@@ -277,11 +277,16 @@ export async function runMediaSweep(db: Db, storage: StorageAdapter, olderThanHo
   const rows = await listPendingMediaOlderThan(db, cutoff);
   let deleted = 0;
   for (const row of rows) {
+    // Claim before touching storage so a row that became ready is never deleted.
+    const claimed = await db.run(
+      `UPDATE media_assets SET status = 'deleted', updated_at = ? WHERE id = ? AND status = 'pending'`,
+      [new Date().toISOString(), row.id],
+    );
+    if (claimed.changes === 0) continue;
     await safeDeleteObject(storage, row.storage_key);
-    const ok = await markMediaAssetStatus(db, row.id, "deleted");
-    // Also remove row to avoid unbounded growth; status deleted is enough but row delete is cleaner for sweep.
+    // Remove row to avoid unbounded growth; status deleted is enough but row delete is cleaner for sweep.
     await db.run(`DELETE FROM media_assets WHERE id = ? AND status = 'deleted'`, [row.id]);
-    if (ok) deleted += 1;
+    deleted += 1;
   }
   return { scanned: rows.length, deleted };
 }
