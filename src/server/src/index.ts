@@ -1,6 +1,5 @@
 /**
- * PROVISIONAL server entry (Ticket 5). Mounts auth routes only.
- * Later tickets extend this under Chief integration — keep changes minimal and coordinated.
+ * Server entry. Mounts API/WS routes and (when built) serves the web UI beside the API.
  */
 import http from "node:http";
 import path from "node:path";
@@ -21,6 +20,29 @@ import { startMediaSweepInterval } from "./media/service.ts";
 import { attachWebSocketGateway } from "./ws/gateway.ts";
 import { handleConversationReactions, handleMessageReactions } from "./http/reactions.ts";
 import { sendError } from "./auth/http.ts";
+import { createStaticHandler } from "./http/static.ts";
+
+function isApiRoute(pathname: string): boolean {
+  return (
+    pathname === "/auth" ||
+    pathname.startsWith("/auth/") ||
+    pathname === "/me" ||
+    pathname === "/rtc" ||
+    pathname.startsWith("/rtc/") ||
+    pathname === "/messages" ||
+    pathname.startsWith("/messages/") ||
+    pathname === "/users" ||
+    pathname.startsWith("/users/") ||
+    pathname === "/conversations" ||
+    pathname.startsWith("/conversations/") ||
+    pathname === "/notes" ||
+    pathname.startsWith("/notes/") ||
+    pathname === "/media" ||
+    pathname.startsWith("/media/") ||
+    pathname === "/ws" ||
+    pathname.startsWith("/ws/")
+  );
+}
 
 const PORT = Number(process.env.PORT ?? 3000);
 const DB_PATH = process.env.DB_PATH ?? path.join(process.cwd(), "facetext.dev.sqlite");
@@ -32,6 +54,11 @@ async function main(): Promise<void> {
   const handleRtcConfig = createRtcConfigHandler(db, process.env);
   const storage = process.env.S3_ENDPOINT ? S3StorageAdapter.fromEnv() : LocalStorageAdapter.fromEnv();
   startMediaSweepInterval(db, storage);
+
+  const webDistDir = process.env.WEB_DIST_DIR
+    ? path.resolve(process.env.WEB_DIST_DIR)
+    : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
+  const webUi = createStaticHandler(webDistDir);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -55,6 +82,8 @@ async function main(): Promise<void> {
       if (url.pathname.startsWith("/media")) {
         if (await handleMedia(req, res, url, { db, storage, publicBaseUrl: process.env.PUBLIC_BASE_URL })) return;
       }
+      // Serve the built web UI (SPA) for non-API routes when a web dist is present.
+      if (!isApiRoute(p) && webUi?.tryHandle(req, res, p)) return;
       sendError(res, 404, { code: "not_found", message: "Not found." });
     } catch {
       // Do not leak internals or secrets.
@@ -67,7 +96,7 @@ async function main(): Promise<void> {
 
   server.listen(PORT, () => {
     // eslint-disable-next-line no-console
-    console.log(`facetext server (auth-only provisional) listening on :${PORT}`);
+    console.log(`facetext server listening on :${PORT}${webUi ? " (web UI enabled)" : " (API only)"}`);
   });
 }
 
