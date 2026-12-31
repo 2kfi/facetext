@@ -47,8 +47,8 @@ export function toMediaDTO(row: MediaAssetRow): MediaDTO {
   };
 }
 
-export function makeStorageKey(mediaId: string): string {
-  return `m/${mediaId}/${randomBytes(16).toString("hex")}`;
+export function makeStorageKey(): string {
+  return `m/${randomBytes(16).toString("hex")}/${randomBytes(16).toString("hex")}`;
 }
 
 function hasRealStorageKey(media: MediaAssetRow): boolean {
@@ -109,17 +109,14 @@ export async function createMediaIntent(
     if (!member) return err(403, "forbidden", "You are not a member of this conversation.");
   }
 
+  const storageKey = makeStorageKey();
   const row = await createMediaAsset(db, {
     owner_id: userId,
     kind,
     mime_type: mimeType,
     size_bytes: sizeBytes,
-    storage_key: "__pending__", // placeholder, replaced immediately below
+    storage_key: storageKey,
   });
-  const storageKey = makeStorageKey(row.id);
-  // Update storage key (small direct update; no repo helper needed).
-  await db.run(`UPDATE media_assets SET storage_key = ?, updated_at = ? WHERE id = ?`, [storageKey, row.updated_at, row.id]);
-  const stored = { ...row, storage_key: storageKey };
 
   let upload: { url: string; method: "PUT"; headers?: Record<string, string>; expiresAt: string };
   if (storage.kind === "local") {
@@ -136,7 +133,7 @@ export async function createMediaIntent(
     upload = { url: presigned.url, method: "PUT", ...(presigned.headers ? { headers: presigned.headers } : {}), expiresAt: presigned.expiresAt };
   }
 
-  return { ok: true, value: { media: toMediaDTO(stored), upload } };
+  return { ok: true, value: { media: toMediaDTO(row), upload } };
 }
 
 async function canAccessMedia(db: Db, media: MediaAssetRow, userId: string): Promise<boolean> {
