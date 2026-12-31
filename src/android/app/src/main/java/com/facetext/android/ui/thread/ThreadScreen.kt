@@ -698,9 +698,10 @@ private fun ImageAttachment(path: String, textColor: Color, onDownload: () -> Un
         loaded = true
     }
     Column {
-        if (bitmap != null) {
+        val bmp = bitmap
+        if (bmp != null) {
             Image(
-                bitmap = bitmap.asImageBitmap(),
+                bitmap = bmp.asImageBitmap(),
                 contentDescription = "Photo message",
                 modifier = Modifier
                     .fillMaxWidth()
