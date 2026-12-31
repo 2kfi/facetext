@@ -15,6 +15,7 @@ import type {
   SignupRequest,
   UpdateMeRequest,
 } from "../../../shared/api";
+import type { RtcConfig } from "../../../shared/rtc-config";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000").replace(
   /\/$/,
@@ -185,4 +186,8 @@ export function markConversationRead(
     `/conversations/${encodeURIComponent(conversationId)}/read`,
     { method: "POST", body: JSON.stringify(body) },
   );
+}
+
+export function getRtcConfig(): Promise<RtcConfig> {
+  return request<RtcConfig>("/rtc/config");
 }

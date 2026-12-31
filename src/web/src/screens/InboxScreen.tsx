@@ -14,6 +14,7 @@ import {
   setAuthToken,
 } from "../api/client";
 import { WsClient, isPresenceUpdate, type WsStatus } from "../api/ws";
+import type { PresenceState } from "../../../shared/ws-events";
 import { ThreadScreen } from "./ThreadScreen";
 
 type Props = {
@@ -111,6 +112,8 @@ export function InboxScreen({ user, onSignOut }: Props) {
   const [dmSearching, setDmSearching] = useState(false);
   const [dmBusy, setDmBusy] = useState(false);
   const [dmError, setDmError] = useState<string | null>(null);
+  // Real presence from WS presence:update events (Ticket 8). Keyed by conversationId -> userId.
+  const [presenceByConv, setPresenceByConv] = useState<Record<string, Record<string, PresenceState>>>({});
 
   const ws = useMemo(() => new WsClient(), []);
 
@@ -118,8 +121,13 @@ export function InboxScreen({ user, onSignOut }: Props) {
     const offStatus = ws.onStatus(setWsStatus);
     const offEvent = ws.onEvent((event) => {
       if (isPresenceUpdate(event)) {
-        // Presence is shown by WS status/connection; per-user presence is ticket 8 data.
-        void event;
+        setPresenceByConv((prev) => ({
+          ...prev,
+          [event.conversationId]: {
+            ...(prev[event.conversationId] ?? {}),
+            [event.userId]: event.state,
+          },
+        }));
       }
     });
     ws.connect();
@@ -575,6 +583,13 @@ export function InboxScreen({ user, onSignOut }: Props) {
               label={rowLabel(selected)}
               onBack={() => setMobilePane("list")}
               onConversationRead={handleConversationRead}
+              ws={ws}
+              peerUserId={selected.otherUserId}
+              peerPresent={
+                selected.otherUserId
+                  ? presenceByConv[selected.conversation.id]?.[selected.otherUserId] === "online"
+                  : false
+              }
             />
           ) : (
             <>

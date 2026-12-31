@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { ConversationDTO, MemberDTO, MessageDTO, UserDTO } from "../../../shared/api";
-import { ApiClientError, listMessages, markConversationRead, sendMessage } from "../api/client";
+import { ApiClientError, getRtcConfig, listMessages, markConversationRead, sendMessage } from "../api/client";
+import type { WsClient } from "../api/ws";
+import type { WsEvent } from "../../../shared/ws-events";
 import {
   THREAD_THEMES,
   formatMessageTime,
@@ -19,6 +21,16 @@ type Props = {
   label: string;
   onBack: () => void;
   onConversationRead: (conversationId: string, lastReadAt: string) => void;
+  ws: WsClient;
+  peerUserId: string | null;
+  peerPresent: boolean;
+};
+
+type LivePhase = "idle" | "outgoing" | "incoming" | "connecting" | "live";
+
+type IncomingInvite = {
+  sessionId: string;
+  fromUserId: string;
 };
 
 function initials(label: string): string {
@@ -42,6 +54,10 @@ function errorMessage(err: unknown): string {
   return "Something went wrong.";
 }
 
+function isUuid(v: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
+}
+
 export function ThreadScreen({
   me,
   conversation,
@@ -50,6 +66,9 @@ export function ThreadScreen({
   label,
   onBack,
   onConversationRead,
+  ws,
+  peerUserId,
+  peerPresent,
 }: Props) {
   const [messages, setMessages] = useState<MessageDTO[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -65,6 +84,27 @@ export function ThreadScreen({
   const endRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const shouldStickToBottomRef = useRef(true);
+
+  // --- Live (1:1 video-only) state ---
+  const [livePhase, setLivePhase] = useState<LivePhase>("idle");
+  const [incomingInvite, setIncomingInvite] = useState<IncomingInvite | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const livePhaseRef = useRef<LivePhase>("idle");
+  const sessionIdRef = useRef<string | null>(null);
+  const peerIdRef = useRef<string | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const offererRef = useRef(false);
+  const iceRestartingRef = useRef(false);
+
+  function setPhase(next: LivePhase) {
+    livePhaseRef.current = next;
+    setLivePhase(next);
+  }
 
   const memberNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -131,6 +171,15 @@ export function ThreadScreen({
     }
   }, [messages, loading]);
 
+  // Keep local preview attached when the video element mounts/changes.
+  useEffect(() => {
+    const el = localVideoRef.current;
+    if (el && localStreamRef.current && el.srcObject !== localStreamRef.current) {
+      el.srcObject = localStreamRef.current;
+      void el.play().catch(() => {});
+    }
+  });
+
   function onThemeSelect(next: ThreadTheme) {
     setTheme(next);
     saveThreadTheme(conversation.id, next);
@@ -195,6 +244,471 @@ export function ThreadScreen({
     setSendError(null);
     composerRef.current?.focus();
   }
+  function stopLiveMedia() {
+    const s = localStreamRef.current;
+    if (s) {
+      for (const t of s.getTracks()) t.stop();
+    }
+    localStreamRef.current = null;
+    const localEl = localVideoRef.current;
+    if (localEl) localEl.srcObject = null;
+    const remoteEl = remoteVideoRef.current;
+    if (remoteEl) remoteEl.srcObject = null;
+  }
+
+  function closePc() {
+    const pc = pcRef.current;
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.oniceconnectionstatechange = null;
+      pc.onconnectionstatechange = null;
+      try { pc.close(); } catch { /* ignore */ }
+    }
+    pcRef.current = null;
+    pendingIceRef.current = [];
+    iceRestartingRef.current = false;
+  }
+
+  function cleanupLive(resetPhase: boolean) {
+    closePc();
+    stopLiveMedia();
+    sessionIdRef.current = null;
+    peerIdRef.current = null;
+    offererRef.current = false;
+    setHasRemoteVideo(false);
+    setIncomingInvite(null);
+    if (resetPhase) setPhase("idle");
+  }
+
+  function endLiveSession(reason: "ended-by-user" | "declined" | "cancelled" | "error") {
+    const sid = sessionIdRef.current;
+    const peer = peerIdRef.current ?? peerUserId;
+    // Send live:end when we have an active/known session (best-effort).
+    if (sid && (livePhaseRef.current !== "idle" || reason !== "ended-by-user")) {
+      try {
+        ws.send({
+          type: "live:end",
+          conversationId: conversation.id,
+          sessionId: sid,
+          fromUserId: me.id,
+          reason,
+        });
+      } catch {
+        // WS may be disconnected; local cleanup still runs.
+      }
+    } else if (sid && peer) {
+      try {
+        ws.send({
+          type: "live:end",
+          conversationId: conversation.id,
+          sessionId: sid,
+          fromUserId: me.id,
+          reason,
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+    cleanupLive(true);
+  }
+
+  async function startLocalVideo(): Promise<MediaStream> {
+    // VIDEO-ONLY INVARIANT (Ticket 14): never request microphone permission and never add audio tracks.
+    // Camera-only live mode: constraints set audio=false; never enable audio capture or attach audio tracks.
+    const constraints: MediaStreamConstraints = { video: true, audio: false };
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    // Defensive: remove any unexpected audio track (should be none given constraints); never add audio.
+    for (const t of stream.getAudioTracks()) {
+      t.stop();
+      stream.removeTrack(t);
+    }
+    localStreamRef.current = stream;
+    const localEl = localVideoRef.current;
+    if (localEl) {
+      localEl.srcObject = stream;
+      void localEl.play().catch(() => {});
+    }
+    return stream;
+  }
+
+  async function makePc(peerId: string, sessionId: string, isOfferer: boolean): Promise<RTCPeerConnection> {
+    let iceServers: RTCIceServer[] = [];
+    try {
+      const cfg = await getRtcConfig();
+      iceServers = (cfg.iceServers ?? []).map((s) => ({
+        urls: s.urls as string | string[],
+        ...(s.username ? { username: s.username } : {}),
+        ...(s.credential ? { credential: s.credential } : {}),
+      }));
+    } catch {
+      // Endpoint may be unavailable in local dev without TURN; continue with browser defaults.
+    }
+
+    const pc = new RTCPeerConnection({ iceServers });
+    pcRef.current = pc;
+    peerIdRef.current = peerId;
+    sessionIdRef.current = sessionId;
+    offererRef.current = isOfferer;
+
+    pc.onicecandidate = (ev) => {
+      if (!ev.candidate || !sessionIdRef.current || !peerIdRef.current) return;
+      try {
+        ws.send({
+          type: "signal:ice",
+          conversationId: conversation.id,
+          sessionId: sessionIdRef.current,
+          fromUserId: me.id,
+          toUserId: peerIdRef.current,
+          candidate: {
+            candidate: ev.candidate.candidate,
+            sdpMid: ev.candidate.sdpMid,
+            sdpMLineIndex: ev.candidate.sdpMLineIndex,
+            usernameFragment: ev.candidate.usernameFragment ?? null,
+          },
+        });
+      } catch {
+        /* ignore; candidate loss is survivable */
+      }
+    };
+
+    pc.ontrack = (ev) => {
+      const [stream] = ev.streams;
+      const remoteEl = remoteVideoRef.current;
+      if (remoteEl) {
+        remoteEl.srcObject = stream ?? new MediaStream([ev.track]);
+        void remoteEl.play().catch(() => {});
+      }
+      setHasRemoteVideo(true);
+      if (livePhaseRef.current === "connecting" || livePhaseRef.current === "outgoing") {
+        setPhase("live");
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      const st = pc.iceConnectionState;
+      if (st === "connected" || st === "completed") {
+        iceRestartingRef.current = false;
+        if (livePhaseRef.current === "connecting") setPhase("live");
+      } else if (st === "disconnected" || st === "failed") {
+        // Best-effort ICE restart within reconnect grace window (offerer only).
+        if (offererRef.current && sessionIdRef.current && peerIdRef.current && !iceRestartingRef.current) {
+          iceRestartingRef.current = true;
+          void (async () => {
+            try {
+              const offer = await pc.createOffer({ iceRestart: true });
+              await pc.setLocalDescription(offer);
+              ws.send({
+                type: "signal:offer",
+                conversationId: conversation.id,
+                sessionId: sessionIdRef.current as string,
+                fromUserId: me.id,
+                toUserId: peerIdRef.current as string,
+                sdp: { type: "offer", sdp: offer.sdp ?? "" },
+              });
+            } catch {
+              // Reconnect is best-effort; user can end call manually.
+            }
+          })();
+        }
+      }
+    };
+
+    return pc;
+  }
+
+  async function flushPendingIce(pc: RTCPeerConnection) {
+    const queued = pendingIceRef.current.splice(0, pendingIceRef.current.length);
+    for (const c of queued) {
+      try {
+        await pc.addIceCandidate(c);
+      } catch {
+        /* ignore bad/stale candidate */
+      }
+    }
+  }
+  async function startOutgoingCall() {
+    if (!peerUserId || !peerPresent) return;
+    if (livePhaseRef.current !== "idle") return;
+    setLiveError(null);
+    const sessionId = crypto.randomUUID();
+    sessionIdRef.current = sessionId;
+    peerIdRef.current = peerUserId;
+    offererRef.current = true;
+    setIncomingInvite(null);
+    setPhase("outgoing");
+    try {
+      ws.send({
+        type: "live:invite",
+        conversationId: conversation.id,
+        sessionId,
+        fromUserId: me.id,
+        toUserIds: [peerUserId],
+      });
+    } catch (err) {
+      setLiveError(errorMessage(err));
+      cleanupLive(true);
+    }
+  }
+
+  async function acceptIncomingCall() {
+    const inv = incomingInvite;
+    if (!inv) return;
+    if (livePhaseRef.current !== "incoming") return;
+    setLiveError(null);
+    setPhase("connecting");
+    try {
+      const stream = await startLocalVideo();
+      const pc = await makePc(inv.fromUserId, inv.sessionId, false);
+      for (const track of stream.getVideoTracks()) {
+        pc.addTrack(track, stream);
+      }
+      // Accept tells server we are a participant so signaling relay is authorized.
+      ws.send({
+        type: "live:accept",
+        conversationId: conversation.id,
+        sessionId: inv.sessionId,
+        fromUserId: me.id,
+      });
+      setIncomingInvite(null);
+    } catch (err) {
+      setLiveError(errorMessage(err));
+      try {
+        ws.send({
+          type: "live:decline",
+          conversationId: conversation.id,
+          sessionId: inv.sessionId,
+          fromUserId: me.id,
+          reason: "busy",
+        });
+      } catch { /* ignore */ }
+      cleanupLive(true);
+    }
+  }
+
+  function declineIncomingCall() {
+    const inv = incomingInvite;
+    if (!inv) return;
+    try {
+      ws.send({
+        type: "live:decline",
+        conversationId: conversation.id,
+        sessionId: inv.sessionId,
+        fromUserId: me.id,
+        reason: "declined",
+      });
+    } catch { /* ignore */ }
+    setIncomingInvite(null);
+    cleanupLive(true);
+  }
+
+  function hangUp() {
+    endLiveSession(livePhaseRef.current === "outgoing" ? "cancelled" : "ended-by-user");
+  }
+
+  // Handle incoming WS events for live/signaling in this conversation.
+  useEffect(() => {
+    function onEvent(event: WsEvent) {
+      // Live invite for this conversation.
+      if (event.type === "live:invite") {
+        if (event.conversationId !== conversation.id) return;
+        if (event.fromUserId === me.id) return; // our own echoed invite
+        if (!event.toUserIds.includes(me.id)) return;
+        if (livePhaseRef.current !== "idle") {
+          // Busy: decline.
+          try {
+            ws.send({
+              type: "live:decline",
+              conversationId: conversation.id,
+              sessionId: event.sessionId,
+              fromUserId: me.id,
+              reason: "busy",
+            });
+          } catch { /* ignore */ }
+          return;
+        }
+        peerIdRef.current = event.fromUserId;
+        sessionIdRef.current = event.sessionId;
+        setIncomingInvite({ sessionId: event.sessionId, fromUserId: event.fromUserId });
+        setLiveError(null);
+        setPhase("incoming");
+        return;
+      }
+
+      if (event.type === "live:accept") {
+        if (event.conversationId !== conversation.id) return;
+        if (event.sessionId !== sessionIdRef.current) return;
+        if (event.fromUserId === me.id) return;
+        // Caller side: peer accepted our invite -> create PC + offer.
+        if (livePhaseRef.current === "outgoing" && offererRef.current) {
+          void (async () => {
+            try {
+              setPhase("connecting");
+              const stream = await startLocalVideo();
+              const pc = await makePc(event.fromUserId, event.sessionId, true);
+              for (const track of stream.getVideoTracks()) {
+                pc.addTrack(track, stream);
+              }
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              ws.send({
+                type: "signal:offer",
+                conversationId: conversation.id,
+                sessionId: event.sessionId,
+                fromUserId: me.id,
+                toUserId: event.fromUserId,
+                sdp: { type: "offer", sdp: offer.sdp ?? "" },
+              });
+            } catch (err) {
+              setLiveError(errorMessage(err));
+              endLiveSession("error");
+            }
+          })();
+        }
+        return;
+      }
+
+      if (event.type === "live:decline") {
+        if (event.conversationId !== conversation.id) return;
+        if (event.sessionId !== sessionIdRef.current) return;
+        if (event.fromUserId === me.id) return;
+        if (livePhaseRef.current === "outgoing" || livePhaseRef.current === "connecting") {
+          setLiveError(event.reason === "busy" ? "The other person is busy." : "Call declined.");
+          cleanupLive(true);
+        }
+        return;
+      }
+
+      if (event.type === "live:end") {
+        if (event.conversationId !== conversation.id) return;
+        if (sessionIdRef.current && event.sessionId !== sessionIdRef.current) return;
+        if (livePhaseRef.current !== "idle") {
+          setLiveError(event.reason === "disconnected" ? "Call ended (disconnected)." : null);
+          cleanupLive(true);
+        } else if (incomingInvite && event.sessionId === incomingInvite.sessionId) {
+          setIncomingInvite(null);
+          cleanupLive(true);
+        }
+        return;
+      }
+
+      if (event.type === "signal:offer") {
+        if (event.conversationId !== conversation.id) return;
+        if (event.sessionId !== sessionIdRef.current) return;
+        if (event.toUserId !== me.id) return;
+        if (event.fromUserId === me.id) return;
+        void (async () => {
+          try {
+            let pc = pcRef.current;
+            if (!pc) {
+              // Callee should already have a PC after accepting; tolerate by creating one.
+              const stream = localStreamRef.current ?? (await startLocalVideo());
+              pc = await makePc(event.fromUserId, event.sessionId, false);
+              for (const track of stream.getVideoTracks()) {
+                if (!pc.getSenders().some((s) => s.track === track)) pc.addTrack(track, stream);
+              }
+            }
+            await pc.setRemoteDescription({ type: "offer", sdp: event.sdp.sdp });
+            await flushPendingIce(pc);
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            ws.send({
+              type: "signal:answer",
+              conversationId: conversation.id,
+              sessionId: event.sessionId,
+              fromUserId: me.id,
+              toUserId: event.fromUserId,
+              sdp: { type: "answer", sdp: answer.sdp ?? "" },
+            });
+            if (livePhaseRef.current === "connecting" || livePhaseRef.current === "outgoing") {
+              setPhase("live");
+            }
+          } catch (err) {
+            setLiveError(errorMessage(err));
+          }
+        })();
+        return;
+      }
+
+      if (event.type === "signal:answer") {
+        if (event.conversationId !== conversation.id) return;
+        if (event.sessionId !== sessionIdRef.current) return;
+        if (event.toUserId !== me.id) return;
+        if (event.fromUserId === me.id) return;
+        void (async () => {
+          const pc = pcRef.current;
+          if (!pc) return;
+          try {
+            await pc.setRemoteDescription({ type: "answer", sdp: event.sdp.sdp });
+            await flushPendingIce(pc);
+            if (livePhaseRef.current === "connecting") setPhase("live");
+          } catch (err) {
+            setLiveError(errorMessage(err));
+          }
+        })();
+        return;
+      }
+
+      if (event.type === "signal:ice") {
+        if (event.conversationId !== conversation.id) return;
+        if (event.sessionId !== sessionIdRef.current) return;
+        if (event.toUserId !== me.id) return;
+        if (event.fromUserId === me.id) return;
+        const candidate: RTCIceCandidateInit = {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid ?? undefined,
+          sdpMLineIndex: event.candidate.sdpMLineIndex ?? undefined,
+          usernameFragment: event.candidate.usernameFragment ?? undefined,
+        };
+        const pc = pcRef.current;
+        if (!pc || !pc.remoteDescription) {
+          pendingIceRef.current.push(candidate);
+          return;
+        }
+        void pc.addIceCandidate(candidate).catch(() => { /* ignore */ });
+      }
+    }
+
+    const off = ws.onEvent(onEvent);
+    return () => {
+      off();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id, me.id, ws]);
+
+  // Cleanup on unmount / conversation switch.
+  useEffect(() => {
+    return () => {
+      const sid = sessionIdRef.current;
+      if (sid) {
+        try {
+          ws.send({
+            type: "live:end",
+            conversationId: conversation.id,
+            sessionId: sid,
+            fromUserId: me.id,
+            reason: "ended-by-user",
+          });
+        } catch { /* ignore */ }
+      }
+      cleanupLive(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id]);
+  // Attach remote stream when overlay video mounts.
+  useEffect(() => {
+    const pc = pcRef.current;
+    const el = remoteVideoRef.current;
+    if (!el || !pc) return;
+    // If ontrack already set srcObject, keep it; otherwise try to collect tracks.
+    if (!el.srcObject) {
+      const receivers = pc.getReceivers().map((r) => r.track).filter(Boolean) as MediaStreamTrack[];
+      if (receivers.length > 0) {
+        el.srcObject = new MediaStream(receivers);
+        void el.play().catch(() => {});
+      }
+    }
+  }, [livePhase, hasRemoteVideo]);
 
   const headerNote =
     conversation.kind === "group"
@@ -202,6 +716,14 @@ export function ThreadScreen({
       : otherUser
         ? `@${otherUser.username}`
         : "Direct message";
+
+  const liveButtonVisible = conversation.kind === "dm" && Boolean(peerUserId);
+  const liveDisabled = !peerPresent || livePhase !== "idle";
+  const liveTitle = !peerPresent
+    ? "Live video requires the other person to be present (online)."
+    : "Start a live video call";
+
+  const inLive = livePhase !== "idle";
 
   return (
     <>
@@ -214,6 +736,21 @@ export function ThreadScreen({
           <h2 className="pane-title detail-title">{label}</h2>
           <p className="home-muted thread-subtitle">{headerNote}</p>
         </div>
+        {liveButtonVisible && (
+          <div className="thread-live-action">
+            <button
+              type="button"
+              className="secondary-button thread-live-button"
+              onClick={() => void startOutgoingCall()}
+              disabled={liveDisabled}
+              aria-label={peerPresent ? "Start live video" : "Live video unavailable while peer is offline"}
+              title={liveTitle}
+            >
+              Live
+            </button>
+            {!peerPresent && <span className="thread-live-hint">requires presence</span>}
+          </div>
+        )}
         <label className="thread-theme-picker">
           <span className="sr-only">Conversation theme</span>
           <select
@@ -230,6 +767,10 @@ export function ThreadScreen({
           </select>
         </label>
       </div>
+
+      {liveError && livePhase === "idle" && (
+        <p className="field-error thread-live-error" role="alert">{liveError}</p>
+      )}
 
       <div className={`thread-shell theme-${theme}`} data-testid="thread-shell">
         <div className="thread-meta-row">
@@ -344,6 +885,96 @@ export function ThreadScreen({
           </div>
           <p className="home-muted composer-hint">Enter to send, Shift+Enter for a new line.</p>
         </div>
+
+        {inLive && (
+          <div className="live-overlay" role="dialog" aria-label="Live video call">
+            <video
+              ref={remoteVideoRef}
+              className="live-remote-video"
+              autoPlay
+              playsInline
+              muted={false}
+            />
+            {!hasRemoteVideo && (
+              <div className="live-remote-placeholder" aria-hidden="true">
+                <p className="live-remote-placeholder-text">
+                  {livePhase === "outgoing" ? "Calling..." : livePhase === "incoming" ? "Incoming call..." : "Connecting video..."}
+                </p>
+              </div>
+            )}
+
+            <div className="live-topbar">
+              <div className="live-topbar-left">
+                <p className="live-topbar-title">{label}</p>
+                <p className="live-topbar-status">
+                  {livePhase === "outgoing" && "Ringing"}
+                  {livePhase === "incoming" && "Incoming video call"}
+                  {livePhase === "connecting" && "Connecting"}
+                  {livePhase === "live" && "Live"}
+                </p>
+              </div>
+              <button type="button" className="live-end-button" onClick={hangUp}>
+                {livePhase === "outgoing" ? "Cancel" : "End"}
+              </button>
+            </div>
+
+            {liveError && <p className="live-error" role="alert">{liveError}</p>}
+
+            <video
+              ref={localVideoRef}
+              className="live-local-pip"
+              autoPlay
+              playsInline
+              muted
+            />
+
+            {livePhase === "incoming" && incomingInvite && (
+              <div className="live-incoming-actions" aria-label="Incoming call actions">
+                <button type="button" className="primary-button live-accept-button" onClick={() => void acceptIncomingCall()}>
+                  Accept
+                </button>
+                <button type="button" className="secondary-button live-decline-button" onClick={declineIncomingCall}>
+                  Decline
+                </button>
+              </div>
+            )}
+
+            <div className="live-messages" aria-label="Messages during call">
+              {messages.slice(-6).map((msg) => {
+                const own = msg.senderId === me.id;
+                const senderName = own ? "You" : memberNames.get(msg.senderId) ?? "Member";
+                return (
+                  <div key={msg.id} className={`live-message ${own ? "own" : "other"}`}>
+                    <span className="live-message-sender">{senderName}:</span>{" "}
+                    <span className="live-message-body">{msg.body?.trim() || "(media)"}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="live-composer">
+              <label className="sr-only" htmlFor={`live-composer-${conversation.id}`}>Message</label>
+              <textarea
+                id={`live-composer-${conversation.id}`}
+                className="field-input live-composer-input"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={onComposerKeyDown}
+                placeholder="Message..."
+                rows={1}
+                maxLength={4000}
+              />
+              <button
+                type="button"
+                className="primary-button live-send-button"
+                onClick={() => void handleSend()}
+                disabled={sending || !draft.trim()}
+              >
+                {sending ? "Sending..." : "Send"}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </>
   );
