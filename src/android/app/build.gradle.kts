@@ -7,8 +7,7 @@ plugins {
 
 android {
     namespace = "com.facetext.android"
-    compileSdk = 37
-    buildToolsVersion = "37.0.0"
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.facetext.android"

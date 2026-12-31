@@ -73,7 +73,7 @@ jobs:
 
       - name: Install Android SDK components
         run: |
-          sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0" "emulator" "system-images;android-34;google_apis;x86_64"
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "emulator" "system-images;android-34;google_apis;x86_64"
           yes | sdkmanager --licenses || true
 
       - name: Build Android debug APK
