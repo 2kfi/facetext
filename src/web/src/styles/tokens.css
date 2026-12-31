@@ -1,0 +1,142 @@
+/*
+ * FaceText DM chrome tokens.
+ * Reference: OpenUI APP-00000253 / flow FLW-00000555 (DM chrome structure).
+ * Values are an original token set for FaceText: light + dark, no Meta assets.
+ */
+:root {
+  color-scheme: light;
+
+  /* Surface */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --surface-inverse: #111418;
+
+  /* Text */
+  --text: #16181c;
+  --text-muted: #6b7280;
+  --text-inverse: #f7f8fa;
+
+  /* Border */
+  --border: #dde1e7;
+  --border-strong: #c8ced8;
+
+  /* Brand/action (DM action blue, used as a single accent) */
+  --accent: #2f7dff;
+  --accent-hover: #1f6ae6;
+  --accent-soft: #e8f1ff;
+  --accent-text: #ffffff;
+
+  /* Status */
+  --danger: #d93a4a;
+  --danger-soft: #fdebec;
+  --success: #1f9d63;
+  --presence-online: #31c46a;
+
+  /* Message/chrome accents */
+  --unread-badge: #2f7dff;
+  --focus: #2f7dff;
+
+  /* Typography */
+  --font-sans: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.875rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.25rem;
+  --font-size-xl: 1.75rem;
+  --line-tight: 1.2;
+  --line-normal: 1.45;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Radius */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-pill: 999px;
+
+  /* Layout / elevation */
+  --shadow-sm: 0 1px 2px rgba(16, 20, 24, 0.06);
+  --shadow-md: 0 8px 24px rgba(16, 20, 24, 0.1);
+  --nav-height: 64px;
+  --sidebar-width: 360px;
+  --content-max: 1120px;
+  --transition: 140ms ease;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #101214;
+  --surface: #181b1f;
+  --surface-2: #22262c;
+  --surface-inverse: #f7f8fa;
+
+  --text: #f1f3f5;
+  --text-muted: #a3aab4;
+  --text-inverse: #16181c;
+
+  --border: #2d333b;
+  --border-strong: #424b57;
+
+  --accent: #5a9cff;
+  --accent-hover: #7bb0ff;
+  --accent-soft: #1b2a40;
+  --accent-text: #08111f;
+
+  --danger: #f06a77;
+  --danger-soft: #3a1d22;
+  --success: #4ecb8d;
+  --presence-online: #4ecb8d;
+
+  --unread-badge: #5a9cff;
+  --focus: #7bb0ff;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --bg: #101214;
+    --surface: #181b1f;
+    --surface-2: #22262c;
+    --surface-inverse: #f7f8fa;
+
+    --text: #f1f3f5;
+    --text-muted: #a3aab4;
+    --text-inverse: #16181c;
+
+    --border: #2d333b;
+    --border-strong: #424b57;
+
+    --accent: #5a9cff;
+    --accent-hover: #7bb0ff;
+    --accent-soft: #1b2a40;
+    --accent-text: #08111f;
+
+    --danger: #f06a77;
+    --danger-soft: #3a1d22;
+    --success: #4ecb8d;
+    --presence-online: #4ecb8d;
+
+    --unread-badge: #5a9cff;
+    --focus: #7bb0ff;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
+  }
+}
