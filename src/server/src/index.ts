@@ -14,6 +14,10 @@ import { handleNotes } from "./http/notes.ts";
 import { handleConversationMessages, handleMessages } from "./http/messages.ts";
 import { handleUsers } from "./http/users.ts";
 import { createRtcConfigHandler } from "./http/rtc.ts";
+import { handleMedia } from "./http/media.ts";
+import { LocalStorageAdapter } from "./storage/local.ts";
+import { S3StorageAdapter } from "./storage/s3.ts";
+import { startMediaSweepInterval } from "./media/service.ts";
 import { sendError } from "./auth/http.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -24,6 +28,8 @@ async function main(): Promise<void> {
   const db = openSqlite(DB_PATH);
   await migrate(db, migrationsDir);
   const handleRtcConfig = createRtcConfigHandler(db, process.env);
+  const storage = process.env.S3_ENDPOINT ? S3StorageAdapter.fromEnv() : LocalStorageAdapter.fromEnv();
+  startMediaSweepInterval(db, storage);
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -40,6 +46,9 @@ async function main(): Promise<void> {
       if (await handleUsers(req, res, db, url)) return;
       if (await handleConversations(req, res, db, url)) return;
       if (await handleNotes(req, res, db, url)) return;
+      if (url.pathname.startsWith("/media")) {
+        if (await handleMedia(req, res, url, { db, storage, publicBaseUrl: process.env.PUBLIC_BASE_URL })) return;
+      }
       sendError(res, 404, { code: "not_found", message: "Not found." });
     } catch {
       // Do not leak internals or secrets.
