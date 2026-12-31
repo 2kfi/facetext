@@ -19,6 +19,7 @@ import { LocalStorageAdapter } from "./storage/local.ts";
 import { S3StorageAdapter } from "./storage/s3.ts";
 import { startMediaSweepInterval } from "./media/service.ts";
 import { attachWebSocketGateway } from "./ws/gateway.ts";
+import { handleConversationReactions, handleMessageReactions } from "./http/reactions.ts";
 import { sendError } from "./auth/http.ts";
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -42,8 +43,12 @@ async function main(): Promise<void> {
       if (p === "/me") return await handleMe(req, res, db);
       if (p === "/rtc/config") return await handleRtcConfig(req, res);
       if (p === "/messages") return await handleMessages(req, res, db);
+      const msgReact = /^\/messages\/([^/]+)\/reactions$/.exec(p);
+      if (msgReact) return await handleMessageReactions(req, res, db, decodeURIComponent(msgReact[1]!));
       const msgMatch = /^\/conversations\/([^/]+)\/messages$/.exec(p);
       if (msgMatch) return await handleConversationMessages(req, res, db, msgMatch[1]!);
+      const convReact = /^\/conversations\/([^/]+)\/reactions$/.exec(p);
+      if (convReact) return await handleConversationReactions(req, res, db, decodeURIComponent(convReact[1]!));
       if (await handleUsers(req, res, db, url)) return;
       if (await handleConversations(req, res, db, url)) return;
       if (await handleNotes(req, res, db, url)) return;

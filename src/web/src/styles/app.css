@@ -1625,3 +1625,145 @@
 .media-download-button:focus-visible {
   opacity: 1;
 }
+
+/* Ticket 22: extra thread themes (Instagram-like) */
+.thread-shell.theme-lavender {
+  --thread-bg: linear-gradient(180deg, #f3efff 0%, #fbf9ff 100%);
+  --thread-own-bg: #7c5cff;
+  --thread-own-text: #ffffff;
+  --thread-other-bg: #ffffff;
+  --thread-border: #ddd4fb;
+}
+.thread-shell.theme-ocean {
+  --thread-bg: linear-gradient(180deg, #eaf6ff 0%, #f6fbff 100%);
+  --thread-own-bg: #1f7fd6;
+  --thread-own-text: #ffffff;
+  --thread-other-bg: #ffffff;
+  --thread-border: #cfe3f5;
+}
+.thread-shell.theme-rose {
+  --thread-bg: linear-gradient(180deg, #fff0f5 0%, #fff8fa 100%);
+  --thread-own-bg: #e2557b;
+  --thread-own-text: #ffffff;
+  --thread-other-bg: #ffffff;
+  --thread-border: #f3d3df;
+}
+.thread-shell.theme-midnight {
+  --thread-bg: linear-gradient(180deg, #1a1f33 0%, #121625 100%);
+  --thread-own-bg: #6d8dff;
+  --thread-own-text: #0d1224;
+  --thread-other-bg: #252b42;
+  --thread-other-text: #eef1ff;
+  --thread-border: #3a4263;
+}
+[data-theme="dark"] .thread-shell.theme-lavender {
+  --thread-bg: linear-gradient(180deg, #211c33 0%, #181526 100%);
+  --thread-own-bg: #a08bff;
+  --thread-own-text: #1a1433;
+  --thread-other-bg: #252038;
+  --thread-border: #3e3563;
+}
+[data-theme="dark"] .thread-shell.theme-ocean {
+  --thread-bg: linear-gradient(180deg, #142233 0%, #101a26 100%);
+  --thread-own-bg: #5ab0ff;
+  --thread-own-text: #071a2a;
+  --thread-other-bg: #1a2735;
+  --thread-border: #2b425a;
+}
+[data-theme="dark"] .thread-shell.theme-rose {
+  --thread-bg: linear-gradient(180deg, #2d1821 0%, #211318 100%);
+  --thread-own-bg: #ff7aa0;
+  --thread-own-text: #2a0f18;
+  --thread-other-bg: #2f1d25;
+  --thread-border: #5a3343;
+}
+[data-theme="dark"] .thread-shell.theme-midnight {
+  --thread-bg: linear-gradient(180deg, #14182a 0%, #0f1322 100%);
+  --thread-own-bg: #8aa2ff;
+  --thread-own-text: #0d1224;
+  --thread-other-bg: #1e2440;
+  --thread-border: #343d63;
+}
+
+/* Ticket 22: persistent reactions */
+.message-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.message-bubble.own .message-reactions { justify-content: flex-end; }
+.reaction-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--thread-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.reaction-chip:hover { border-color: var(--border-strong); }
+.reaction-chip.mine {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--thread-border));
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface));
+}
+.reaction-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.reaction-count { font-size: 11px; color: var(--text-muted); min-width: 0.5em; }
+
+.quick-react-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--thread-border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: 0 4px 12px rgba(0,0,0,0.06);
+}
+.message-bubble.own .quick-react-bar { align-self: flex-end; }
+.quick-react-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.quick-react-btn:hover { background: var(--surface-2); transform: scale(1.08); }
+.quick-react-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.quick-react-btn.active { background: var(--accent-soft); }
+
+.message-actions-menu {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-menu-btn {
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.msg-menu-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.msg-menu-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.message-bubble { cursor: default; }
+.message-bubble .message-body { user-select: text; -webkit-user-select: text; }

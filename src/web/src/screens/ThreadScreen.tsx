@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
-import type { ConversationDTO, MediaKind, MemberDTO, MessageDTO, UserDTO } from "../../../shared/api";
+import type { ConversationDTO, MediaKind, MemberDTO, MessageDTO, ReactionDTO, UserDTO } from "../../../shared/api";
 import {
   ApiClientError,
   MEDIA_MAX_BYTES,
+  clearMessageReaction,
   completeMediaUpload,
   createMediaIntent,
   fetchMediaBlob,
   getRtcConfig,
+  listConversationReactions,
   listMessages,
   markConversationRead,
   sendMessage,
+  setMessageReaction,
   uploadMediaToUrl,
 } from "../api/client";
 import type { WsClient } from "../api/ws";
@@ -64,6 +67,7 @@ const DRAFT_TTL_MS = 4000;
 const LIVE_REACTION_MS = 2200;
 const EPHEMERAL_DC_LABEL = "facetext-ephemeral";
 const QUICK_LIVE_REACTIONS = ["❤", "😂", "🔥", "👍"] as const;
+const QUICK_REACTIONS = ["❤", "😂", "😮", "😢", "🔥", "👍"] as const;
 
 type PendingMediaUpload = {
   kind: MediaKind;
@@ -240,6 +244,11 @@ export function ThreadScreen({
   const [theme, setTheme] = useState<ThreadTheme>(() => loadThreadTheme(conversation.id));
   const [mediaUpload, setMediaUpload] = useState<PendingMediaUpload | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [reactionsByMessageId, setReactionsByMessageId] = useState<Record<string, ReactionDTO[]>>({});
+  const [reactionMenuMessageId, setReactionMenuMessageId] = useState<string | null>(null);
+  const [reactionBusy, setReactionBusy] = useState<Record<string, boolean>>({});
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressFiredRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -477,6 +486,115 @@ export function ThreadScreen({
     };
   }
 
+  function reactionsFor(messageId: string): ReactionDTO[] {
+    return reactionsByMessageId[messageId] ?? [];
+  }
+
+  function groupedReactions(messageId: string): { emoji: string; count: number; mine: boolean }[] {
+    const rows = reactionsFor(messageId);
+    const byEmoji = new Map<string, { emoji: string; count: number; mine: boolean }>();
+    for (const r of rows) {
+      const g = byEmoji.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false };
+      g.count += 1;
+      if (r.userId === me.id) g.mine = true;
+      byEmoji.set(r.emoji, g);
+    }
+    return Array.from(byEmoji.values());
+  }
+
+  function myReaction(messageId: string): ReactionDTO | undefined {
+    return reactionsFor(messageId).find((r) => r.userId === me.id);
+  }
+
+  async function togglePersistentReaction(messageId: string, emoji: string) {
+    if (reactionBusy[messageId]) return;
+    const prevList = reactionsFor(messageId);
+    const current = prevList.find((r) => r.userId === me.id);
+    const removing = current?.emoji === emoji;
+    setReactionBusy((p) => ({ ...p, [messageId]: true }));
+    // optimistic
+    setReactionsByMessageId((prev) => {
+      const list = (prev[messageId] ?? []).filter((r) => r.userId !== me.id);
+      if (!removing) {
+        list.push({ messageId, userId: me.id, emoji, createdAt: new Date().toISOString() });
+      }
+      return { ...prev, [messageId]: list };
+    });
+    try {
+      if (removing) {
+        await clearMessageReaction(messageId);
+      } else {
+        const res = await setMessageReaction(messageId, emoji);
+        setReactionsByMessageId((prev) => {
+          const list = (prev[messageId] ?? []).filter((r) => r.userId !== me.id);
+          list.push(res.reaction);
+          return { ...prev, [messageId]: list };
+        });
+      }
+    } catch (err) {
+      // revert to previous snapshot
+      setReactionsByMessageId((prev) => ({ ...prev, [messageId]: prevList }));
+      setSendError(errorMessage(err));
+    } finally {
+      setReactionBusy((p) => { const n = { ...p }; delete n[messageId]; return n; });
+    }
+  }
+
+  function openReactionMenu(messageId: string) {
+    setReactionMenuMessageId((prev) => (prev === messageId ? null : messageId));
+  }
+
+  function closeReactionMenu() {
+    setReactionMenuMessageId(null);
+  }
+
+  function onMessagePointerDown(messageId: string) {
+    longPressFiredRef.current = false;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      longPressFiredRef.current = true;
+      setReactionMenuMessageId(messageId);
+    }, 450);
+  }
+
+  function clearLongPress() {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }
+
+  async function copyMessageText(msg: MessageDTO) {
+    const text = msg.body?.trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // clipboard may be unavailable; ignore silently
+    }
+  }
+
+  function downloadMessageMedia(msg: MessageDTO) {
+    if (!msg.mediaId) return;
+    // Reuse MediaView's download behavior by opening the download endpoint in a new tab.
+    // The endpoint requires auth header for fetch; simplest safe fallback is to trigger a blob download.
+    void (async () => {
+      try {
+        const res = await fetchMediaBlob(msg.mediaId!);
+        const url = URL.createObjectURL(res.blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = res.filename || `media-${msg.mediaId}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        setMediaError(errorMessage(err));
+      }
+    })();
+  }
+
   const memberNames = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of members) {
@@ -510,6 +628,8 @@ export function ThreadScreen({
     setLoadError(null);
     setMediaUpload(null);
     setMediaError(null);
+    setReactionsByMessageId({});
+    setReactionMenuMessageId(null);
     shouldStickToBottomRef.current = true;
 
     let cancelled = false;
@@ -526,6 +646,20 @@ export function ThreadScreen({
         setLoadError(errorMessage(err));
       } finally {
         if (!cancelled) setLoading(false);
+      }
+
+      // Persistent reactions (Ticket 22). Best-effort; missing endpoint must not break thread.
+      try {
+        const res = await listConversationReactions(conversation.id);
+        if (!cancelled) {
+          const grouped: Record<string, ReactionDTO[]> = {};
+          for (const r of res.items) {
+            (grouped[r.messageId] ??= []).push(r);
+          }
+          setReactionsByMessageId(grouped);
+        }
+      } catch {
+        // Reactions are additive; ignore load failures (e.g. endpoint not mounted yet).
       }
 
       // Mark read on open/select; keep simple and non-blocking for the message view.
@@ -1302,9 +1436,20 @@ export function ThreadScreen({
             const own = msg.senderId === me.id;
             const senderName = own ? "You" : memberNames.get(msg.senderId) ?? "Member";
             const replied = msg.replyToMessageId ? messageById.get(msg.replyToMessageId) : null;
+            const chips = groupedReactions(msg.id);
+            const menuOpen = reactionMenuMessageId === msg.id;
+            const mine = myReaction(msg.id);
             return (
               <div key={msg.id} className={`message-row ${own ? "own" : "other"}`}>
-                <div className={`message-bubble ${own ? "own" : "other"}`}>
+                <div
+                  className={`message-bubble ${own ? "own" : "other"}`}
+                  onDoubleClick={() => void togglePersistentReaction(msg.id, "❤")}
+                  onContextMenu={(e) => { e.preventDefault(); openReactionMenu(msg.id); }}
+                  onPointerDown={() => onMessagePointerDown(msg.id)}
+                  onPointerUp={clearLongPress}
+                  onPointerLeave={clearLongPress}
+                  onPointerCancel={clearLongPress}
+                >
                   {!own && conversation.kind === "group" && (
                     <p className="message-sender">{senderName}</p>
                   )}
@@ -1339,7 +1484,70 @@ export function ThreadScreen({
                     >
                       Reply
                     </button>
+                    <button
+                      type="button"
+                      className="message-reply-action"
+                      onClick={() => void togglePersistentReaction(msg.id, "❤")}
+                      aria-label={mine?.emoji === "❤" ? "Remove heart reaction" : "Heart react"}
+                      aria-pressed={mine?.emoji === "❤"}
+                    >
+                      {mine?.emoji === "❤" ? "♥" : "♡"}
+                    </button>
+                    <button
+                      type="button"
+                      className="message-reply-action"
+                      onClick={() => openReactionMenu(msg.id)}
+                      aria-label="More message actions"
+                      aria-expanded={menuOpen}
+                    >
+                      ⋯
+                    </button>
                   </div>
+
+                  {chips.length > 0 && (
+                    <div className="message-reactions" aria-label="Reactions">
+                      {chips.map((c) => (
+                        <button
+                          key={c.emoji}
+                          type="button"
+                          className={`reaction-chip${c.mine ? " mine" : ""}`}
+                          onClick={() => void togglePersistentReaction(msg.id, c.emoji)}
+                          aria-label={`${c.emoji} reaction, ${c.count}${c.mine ? ", you reacted" : ""}`}
+                          aria-pressed={c.mine}
+                        >
+                          <span aria-hidden="true">{c.emoji}</span>
+                          <span className="reaction-count">{c.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {menuOpen && (
+                    <div className="quick-react-bar" aria-label="Quick reactions">
+                      {QUICK_REACTIONS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          className={`quick-react-btn${mine?.emoji === emoji ? " active" : ""}`}
+                          onClick={() => { void togglePersistentReaction(msg.id, emoji); closeReactionMenu(); }}
+                          aria-label={`React with ${emoji}`}
+                          aria-pressed={mine?.emoji === emoji}
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                      <div className="message-actions-menu" aria-label="Message actions">
+                        <button type="button" className="msg-menu-btn" onClick={() => { startReply(msg); closeReactionMenu(); }}>Reply</button>
+                        {msg.body?.trim() && (
+                          <button type="button" className="msg-menu-btn" onClick={() => { void copyMessageText(msg); closeReactionMenu(); }}>Copy</button>
+                        )}
+                        {msg.mediaId && (
+                          <button type="button" className="msg-menu-btn" onClick={() => { downloadMessageMedia(msg); closeReactionMenu(); }}>Download</button>
+                        )}
+                        <button type="button" className="msg-menu-btn" onClick={closeReactionMenu}>Close</button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             );

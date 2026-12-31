@@ -1,13 +1,27 @@
 import type { MessageDTO } from "../../../shared/api";
 
-export type ThreadTheme = "default" | "mint" | "sunset" | "slate";
+export type ThreadTheme =
+  | "default"
+  | "mint"
+  | "sunset"
+  | "slate"
+  | "lavender"
+  | "ocean"
+  | "rose"
+  | "midnight";
 
 export const THREAD_THEMES: { id: ThreadTheme; label: string }[] = [
   { id: "default", label: "Default" },
   { id: "mint", label: "Mint" },
   { id: "sunset", label: "Sunset" },
   { id: "slate", label: "Slate" },
+  { id: "lavender", label: "Lavender" },
+  { id: "ocean", label: "Ocean" },
+  { id: "rose", label: "Rose" },
+  { id: "midnight", label: "Midnight" },
 ];
+
+const THEME_IDS = new Set<string>(THREAD_THEMES.map((t) => t.id));
 
 export function threadThemeStorageKey(conversationId: string): string {
   return `facetext.threadTheme.${conversationId}`;
@@ -16,7 +30,7 @@ export function threadThemeStorageKey(conversationId: string): string {
 export function loadThreadTheme(conversationId: string): ThreadTheme {
   try {
     const v = localStorage.getItem(threadThemeStorageKey(conversationId));
-    if (v === "mint" || v === "sunset" || v === "slate" || v === "default") return v;
+    if (v && THEME_IDS.has(v)) return v as ThreadTheme;
   } catch {
     // localStorage unavailable; fall back to default.
   }

@@ -16,6 +16,7 @@ import type {
   UpdateMeRequest,
 } from "../../../shared/api";
 import type { RtcConfig } from "../../../shared/rtc-config";
+import type { ReactionDTO } from "../../../shared/api";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:3000").replace(
   /\/$/,
@@ -250,6 +251,24 @@ export function completeMediaUpload(mediaId: string): Promise<{ media: MediaDTO 
   });
 }
 
+
+
+export function listConversationReactions(conversationId: string): Promise<{ items: ReactionDTO[] }> {
+  return request<{ items: ReactionDTO[] }>(`/conversations/${encodeURIComponent(conversationId)}/reactions`);
+}
+
+export function setMessageReaction(messageId: string, emoji: string): Promise<{ reaction: ReactionDTO }> {
+  return request<{ reaction: ReactionDTO }>(`/messages/${encodeURIComponent(messageId)}/reactions`, {
+    method: "POST",
+    body: JSON.stringify({ emoji }),
+  });
+}
+
+export function clearMessageReaction(messageId: string): Promise<void> {
+  return request<void>(`/messages/${encodeURIComponent(messageId)}/reactions`, {
+    method: "DELETE",
+  });
+}
 export async function fetchMediaBlob(
   mediaId: string,
 ): Promise<{ blob: Blob; filename: string; contentType: string }> {
