@@ -166,6 +166,11 @@ data class SetReactionRequest(
 )
 
 @Serializable
+data class MarkReadRequest(
+    val lastReadAt: String? = null,
+)
+
+@Serializable
 data class CursorPage<T>(
     val items: List<T>,
     val nextCursor: String? = null,

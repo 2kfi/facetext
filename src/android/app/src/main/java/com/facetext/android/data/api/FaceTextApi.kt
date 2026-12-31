@@ -6,10 +6,14 @@ import com.facetext.android.data.model.ConversationResponse
 import com.facetext.android.data.model.CreateDmRequest
 import com.facetext.android.data.model.CreateGroupRequest
 import com.facetext.android.data.model.CreateNoteRequest
+import com.facetext.android.data.model.CursorPage
 import com.facetext.android.data.model.LoginRequest
+import com.facetext.android.data.model.MarkReadRequest
 import com.facetext.android.data.model.MeResponse
 import com.facetext.android.data.model.MembersResponse
+import com.facetext.android.data.model.MessageDTO
 import com.facetext.android.data.model.NoteResponse
+import com.facetext.android.data.model.SendMessageRequest
 import com.facetext.android.data.model.SignupRequest
 import com.facetext.android.data.model.UserResponse
 import com.facetext.android.data.model.UsersResponse
@@ -60,4 +64,20 @@ interface FaceTextApi {
 
     @DELETE("notes/{id}")
     suspend fun deleteNote(@Path("id") noteId: String): Response<Unit>
+
+    @GET("conversations/{id}/messages")
+    suspend fun conversationMessages(
+        @Path("id") conversationId: String,
+        @Query("cursor") cursor: String? = null,
+        @Query("limit") limit: Int? = null,
+    ): CursorPage<MessageDTO>
+
+    @POST("messages")
+    suspend fun sendMessage(@Body body: SendMessageRequest): MessageDTO
+
+    @POST("conversations/{id}/read")
+    suspend fun markConversationRead(
+        @Path("id") conversationId: String,
+        @Body body: MarkReadRequest = MarkReadRequest(),
+    ): Response<Unit>
 }

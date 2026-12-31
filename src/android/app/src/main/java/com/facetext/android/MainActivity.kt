@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.facetext.android.data.api.ApiClient
 import com.facetext.android.data.auth.TokenStore
+import com.facetext.android.data.thread.ThreadThemeStore
 import com.facetext.android.data.ws.WsClient
 import com.facetext.android.ui.inbox.InboxScreen
 import com.facetext.android.ui.inbox.InboxViewModel
@@ -29,6 +30,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         tokenStore = TokenStore(this)
         val api = ApiClient.api(tokenStore)
+        val threadThemeStore = ThreadThemeStore(this)
         wsClient = WsClient(tokenStore)
 
         setContent {
@@ -46,6 +48,9 @@ class MainActivity : ComponentActivity() {
                         )
                         InboxScreen(
                             viewModel = inboxVm,
+                            api = api,
+                            themeStore = threadThemeStore,
+                            myUserId = user.id,
                             onLogout = {
                                 wsClient.close()
                                 inboxVm.logout()

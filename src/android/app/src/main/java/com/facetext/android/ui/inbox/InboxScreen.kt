@@ -40,21 +40,43 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.facetext.android.data.api.FaceTextApi
 import com.facetext.android.data.model.ConversationKind
 import com.facetext.android.data.model.UserDTO
+import com.facetext.android.data.thread.ThreadThemeStore
+import com.facetext.android.ui.thread.ThreadMeta
+import com.facetext.android.ui.thread.ThreadScreen
+import com.facetext.android.ui.thread.ThreadViewModel
+import androidx.compose.runtime.remember
+import androidx.lifecycle.viewmodel.compose.viewModel
 
 @Composable
 fun InboxScreen(
     viewModel: InboxViewModel,
+    api: FaceTextApi,
+    themeStore: ThreadThemeStore,
+    myUserId: String,
     onLogout: () -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
     val selected = state.rows.firstOrNull { it.conversation.id == state.selectedConversationId }
 
     if (selected != null) {
-        ConversationPlaceholder(
-            label = rowLabel(selected),
-            kind = if (selected.conversation.kind == ConversationKind.GROUP) "Group" else "Direct message",
+        val meta = remember(selected.conversation.id, selected.conversation.kind, selected.otherUser?.avatarUrl, selected.otherMember?.nicknameOverride, selected.otherUser?.username, selected.conversation.title) {
+            ThreadMeta(
+                conversationId = selected.conversation.id,
+                kind = selected.conversation.kind,
+                label = rowLabel(selected),
+                avatarUrl = selected.otherUser?.avatarUrl,
+            )
+        }
+        val threadVm: ThreadViewModel = viewModel(
+            key = "thread-${selected.conversation.id}-$myUserId",
+            factory = ThreadViewModel.factory(api, themeStore, meta, myUserId),
+        )
+        ThreadScreen(
+            viewModel = threadVm,
+            meta = meta,
             onBack = { viewModel.selectConversation(null) },
         )
         return
@@ -473,38 +495,3 @@ private fun AvatarBubble(label: String, avatarUrl: String?, size: Int) {
     }
 }
 
-@Composable
-private fun ConversationPlaceholder(
-    label: String,
-    kind: String,
-    onBack: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-    ) {
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("Back") }
-            Spacer(Modifier.width(8.dp))
-            Column {
-                Text(label, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(kind, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
-        Spacer(Modifier.height(24.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text("Thread comes next", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "This conversation is selected. Message thread and composer are Ticket 18.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
