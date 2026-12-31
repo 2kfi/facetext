@@ -69,7 +69,32 @@ async function main(): Promise<void> {
       if (p === "/auth/logout") return await handleAuthLogout(req, res, db);
       if (p === "/me") return await handleMe(req, res, db);
       if (p === "/rtc/config") return await handleRtcConfig(req, res);
-      if (p === "/messages") return await handleMessages(req, res, db);
+      if (p === "/messages") {
+        return await handleMessages(req, res, db, {
+          onMessageCreated: async (result) => {
+            const m = result.message;
+            await ws.broadcastToConversation(
+              m.conversationId,
+              {
+                type: "message:created",
+                conversationId: m.conversationId,
+                message: {
+                  id: m.id,
+                  conversationId: m.conversationId,
+                  senderId: m.senderId,
+                  clientMessageId: m.clientMessageId,
+                  kind: m.mediaId ? "media" : "text",
+                  text: m.body ?? undefined,
+                  mediaId: m.mediaId ?? undefined,
+                  replyToMessageId: m.replyToMessageId ?? undefined,
+                  createdAt: m.createdAt,
+                },
+              },
+              m.senderId,
+            );
+          },
+        });
+      }
       const msgReact = /^\/messages\/([^/]+)\/reactions$/.exec(p);
       if (msgReact) return await handleMessageReactions(req, res, db, decodeURIComponent(msgReact[1]!));
       const msgMatch = /^\/conversations\/([^/]+)\/messages$/.exec(p);
@@ -92,7 +117,7 @@ async function main(): Promise<void> {
     }
   });
 
-  attachWebSocketGateway(server, db);
+  const ws = attachWebSocketGateway(server, db);
 
   server.listen(PORT, () => {
     // eslint-disable-next-line no-console

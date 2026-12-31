@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
                                 showSettings = false
                                 wsClient.close()
                                 tokenStore.clear()
-                                loginVm.logout()
+                                viewModelStore.clear() // closes keyed ThreadViewModels/WS clients
                             },
                         )
                     } else {
@@ -79,8 +79,8 @@ class MainActivity : ComponentActivity() {
                             myUserId = user.id,
                             onLogout = {
                                 wsClient.close()
-                                inboxVm.logout()
-                                loginVm.logout()
+                                tokenStore.clear()
+                                viewModelStore.clear() // closes keyed ThreadViewModels/WS clients
                             },
                             onOpenSettings = { showSettings = true },
                         )
