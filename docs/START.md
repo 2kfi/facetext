@@ -5,7 +5,7 @@
 ### 1. Start the server
 ```bash
 cd src/server
-npm ci
+npm install
 DB_PATH=./facetext.dev.sqlite PORT=3000 node --experimental-strip-types src/index.ts
 ```
 
