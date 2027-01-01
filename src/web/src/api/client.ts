@@ -267,9 +267,14 @@ export async function uploadMediaToUrl(
   upload: MediaUploadIntent["upload"],
   file: Blob,
 ): Promise<void> {
-  // PUT raw bytes. Server local upload requires bearer auth; do not force a Content-Type.
-  const headers = new Headers();
-  if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
+  // PUT raw bytes. Use server-provided headers (S3 presign signs them).
+  // Only attach app bearer auth for same-origin/API uploads (never to external storage).
+  const headers = new Headers((upload as { headers?: Record<string, string> }).headers ?? {});
+  const target = new URL(upload.url, window.location.origin);
+  const apiOrigin = API_BASE_URL ? new URL(API_BASE_URL, window.location.origin).origin : window.location.origin;
+  if ((target.origin === window.location.origin || target.origin === apiOrigin) && authToken) {
+    headers.set("Authorization", `Bearer ${authToken}`);
+  }
   const res = await fetch(upload.url, {
     method: upload.method,
     headers,

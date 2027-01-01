@@ -116,7 +116,14 @@ export function validateCreateConversation(input: unknown): SvcResult<CreateConv
 }
 
 async function findExistingDm(db: Db, userA: string, userB: string): Promise<ConversationRow | null> {
-  // shortcut: small scan via join; acceptable for DM creation path. Add a dedicated repo/index if this grows.
+  const [low, high] = [userA, userB].sort();
+  const pair = await db.queryOne<{ conversation_id: string }>(
+    `SELECT conversation_id FROM dm_pairs WHERE user_low = ? AND user_high = ?`,
+    [low, high],
+  );
+  if (pair) return conversationsRepo.findConversationById(db, pair.conversation_id);
+
+  // Legacy fallback (pre-dm_pairs rows).
   const rows = await db.query<ConversationRow>(
     `SELECT c.* FROM conversations c
      JOIN conversation_members m1 ON m1.conversation_id = c.id AND m1.user_id = ?
@@ -126,6 +133,17 @@ async function findExistingDm(db: Db, userA: string, userB: string): Promise<Con
     [userA, userB],
   );
   return rows[0] ?? null;
+}
+
+async function ensureDmMembers(db: Db, conversationId: string, userIds: string[]): Promise<void> {
+  for (const uid of userIds) {
+    if (await conversationsRepo.findMember(db, conversationId, uid)) continue;
+    try {
+      await conversationsRepo.addMember(db, conversationId, uid);
+    } catch (e) {
+      if (!isUniqueViolation(e)) throw e;
+    }
+  }
 }
 
 export async function createConversation(
@@ -149,6 +167,7 @@ export async function createConversation(
     if (!other) return err(404, "not_found", "User not found.");
     const existing = await findExistingDm(db, auth.value.userId, req.participantUserId);
     if (existing) {
+      await ensureDmMembers(db, existing.id, [auth.value.userId, req.participantUserId]);
       return { ok: true, value: { conversation: await toConversationDTO(db, existing) } };
     }
     try {
@@ -161,19 +180,27 @@ export async function createConversation(
     } catch (e) {
       if (isUniqueViolation(e)) {
         const raced = await findExistingDm(db, auth.value.userId, req.participantUserId);
-        if (raced) return { ok: true, value: { conversation: await toConversationDTO(db, raced) } };
+        if (raced) {
+          await ensureDmMembers(db, raced.id, [auth.value.userId, req.participantUserId]);
+          return { ok: true, value: { conversation: await toConversationDTO(db, raced) } };
+        }
       }
       throw e;
     }
   }
 
   // group
-  const uniqParticipants = [...new Set(req.participantUserIds)];
+  const uniqParticipants = [...new Set(req.participantUserIds)].filter((id) => id !== auth.value.userId);
+  if (uniqParticipants.length === 0) {
+    return err(400, "validation_error", "Group must include at least one other participant.", {
+      participantUserIds: ["Must include at least one other participant."],
+    });
+  }
   for (const id of uniqParticipants) {
     const u = await usersRepo.findUserById(db, id);
     if (!u) return err(404, "not_found", "Participant not found.");
   }
-  const memberIds = [auth.value.userId, ...uniqParticipants.filter((id) => id !== auth.value.userId)];
+  const memberIds = [auth.value.userId, ...uniqParticipants];
   const row = await conversationsRepo.createConversation(db, {
     kind: "group",
     title: req.title,
@@ -249,8 +276,23 @@ export async function addConversationMember(
   if (existing) return { ok: true, value: { member: toMemberDTO(existing) } };
 
   try {
-    const row = await conversationsRepo.addMember(db, conversationId, parsed.value.userId);
-    return { ok: true, value: { member: toMemberDTO(row) } };
+    const added = await db.transaction(async (tx) => {
+      const dup = await conversationsRepo.findMember(tx, conversationId, parsed.value.userId);
+      if (dup) return { ok: true as const, row: dup, full: false as const };
+      const count = await tx.queryOne<{ n: number | string }>(
+        `SELECT COUNT(*) AS n FROM conversation_members WHERE conversation_id = ?`,
+        [conversationId],
+      );
+      if (Number(count?.n ?? 0) >= 50) return { ok: false as const, full: true as const };
+      const row = await conversationsRepo.addMember(tx, conversationId, parsed.value.userId);
+      return { ok: true as const, row, full: false as const };
+    });
+    if (!added.ok) {
+      return err(400, "validation_error", "Too many participants.", {
+        participantUserIds: ["Too many participants."],
+      });
+    }
+    return { ok: true, value: { member: toMemberDTO(added.row) } };
   } catch (e) {
     if (isUniqueViolation(e)) {
       const raced = await conversationsRepo.findMember(db, conversationId, parsed.value.userId);
@@ -346,9 +388,9 @@ function parsePatchMemberBody(
     }
   }
   if ("lastReadAt" in b) {
-    if (!(b.lastReadAt === null || (typeof b.lastReadAt === "string" && isIso(b.lastReadAt)))) {
+    if (!(b.lastReadAt === null || (typeof b.lastReadAt === "string" && isAcceptableLastReadAt(b.lastReadAt)))) {
       return err(400, "validation_error", "lastReadAt must be an ISO datetime or null.", {
-        lastReadAt: ["Must be an ISO-8601 UTC datetime or null."],
+        lastReadAt: ["Must be an ISO-8601 UTC datetime (not far in the future) or null."],
       });
     }
     out.last_read_at = b.lastReadAt as string | null;
@@ -359,8 +401,17 @@ function parsePatchMemberBody(
   return { ok: true, value: out };
 }
 
+const MAX_LAST_READ_SKEW_MS = 5 * 60 * 1000;
+
 function isIso(v: string): boolean {
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(v);
+}
+
+function isAcceptableLastReadAt(v: string): boolean {
+  if (!isIso(v)) return false;
+  const t = Date.parse(v);
+  if (Number.isNaN(t)) return false;
+  return t <= Date.now() + MAX_LAST_READ_SKEW_MS;
 }
 
 export async function markConversationRead(
@@ -381,9 +432,9 @@ export async function markConversationRead(
   if (body && typeof body === "object" && !Array.isArray(body)) {
     const b = body as Record<string, unknown>;
     if ("lastReadAt" in b) {
-      if (!(typeof b.lastReadAt === "string" && isIso(b.lastReadAt))) {
+      if (!(typeof b.lastReadAt === "string" && isAcceptableLastReadAt(b.lastReadAt))) {
         return err(400, "validation_error", "lastReadAt must be an ISO datetime.", {
-          lastReadAt: ["Must be an ISO-8601 UTC datetime."],
+          lastReadAt: ["Must be an ISO-8601 UTC datetime (not far in the future)."],
         });
       }
       at = b.lastReadAt;

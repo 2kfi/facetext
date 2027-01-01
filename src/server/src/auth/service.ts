@@ -19,8 +19,7 @@ export function toUserDTO(row: UserRow): UserDTO {
   return {
     id: row.id,
     username: row.username,
-    // avatarUrl carries the avatar media reference until Ticket 10 adds URL resolution.
-    avatarUrl: row.avatar_media_id,
+    avatarUrl: row.avatar_media_id ? `/media/${encodeURIComponent(row.avatar_media_id)}/download` : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

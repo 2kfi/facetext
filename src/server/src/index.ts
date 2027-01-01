@@ -60,17 +60,56 @@ async function main(): Promise<void> {
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
   const webUi = createStaticHandler(webDistDir);
 
+  const corsOrigin = (process.env.CORS_ORIGIN ?? "").trim();
+
   let ws: ReturnType<typeof attachWebSocketGateway>;
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
       const p = url.pathname;
+      const origin = req.headers.origin;
+      if (corsOrigin && typeof origin === "string" && origin === corsOrigin) {
+        res.setHeader("access-control-allow-origin", origin);
+        res.setHeader("access-control-allow-credentials", "true");
+        res.setHeader("access-control-allow-methods", "GET,POST,PATCH,DELETE,PUT,OPTIONS");
+        res.setHeader("access-control-allow-headers", "content-type, authorization");
+        res.setHeader("vary", "Origin");
+        if (req.method === "OPTIONS" && isApiRoute(p)) {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+      }
       if (p === "/auth/signup") return await handleAuthSignup(req, res, db);
       if (p === "/auth/login") return await handleAuthLogin(req, res, db);
       if (p === "/auth/logout") return await handleAuthLogout(req, res, db);
       if (p === "/me") return await handleMe(req, res, db);
       if (p === "/rtc/config") return await handleRtcConfig(req, res);
-      if (p === "/messages") return await handleMessages(req, res, db);
+      if (p === "/messages") {
+        return await handleMessages(req, res, db, {
+          onMessageCreated: async (result) => {
+            const m = result.message;
+            await ws.broadcastToConversation(
+              m.conversationId,
+              {
+                type: "message:created",
+                conversationId: m.conversationId,
+                message: {
+                  id: m.id,
+                  conversationId: m.conversationId,
+                  senderId: m.senderId,
+                  clientMessageId: m.clientMessageId,
+                  kind: m.mediaId ? "media" : "text",
+                  text: m.body ?? undefined,
+                  mediaId: m.mediaId ?? undefined,
+                  replyToMessageId: m.replyToMessageId ?? undefined,
+                  createdAt: m.createdAt,
+                },
+              },
+            );
+          },
+        });
+      }
       const msgReact = /^\/messages\/([^/]+)\/reactions$/.exec(p);
       if (msgReact) return await handleMessageReactions(req, res, db, decodeURIComponent(msgReact[1]!), {
         onReactionUpdated: async (ev) => {

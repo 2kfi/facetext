@@ -47,11 +47,12 @@ export function validateSendMessageRequest(input: unknown): ServiceResult<SendMe
   if (body !== undefined && body !== null && typeof body !== "string") {
     return err(400, "validation_error", "Invalid message body.", { body: ["Body must be a string or null."] });
   }
-  const normalizedBody = typeof body === "string" ? body : null;
-  if (normalizedBody !== null && normalizedBody.length > MAX_BODY_LEN) {
+  const rawBody = typeof body === "string" ? body : null;
+  if (rawBody !== null && rawBody.length > MAX_BODY_LEN) {
     return err(400, "validation_error", "Message body is too long.", { body: [`Body must be at most ${MAX_BODY_LEN} characters.`] });
   }
-  const hasBody = normalizedBody !== null && normalizedBody.trim().length > 0;
+  const normalizedBody = rawBody !== null && rawBody.trim().length > 0 ? rawBody : null;
+  const hasBody = normalizedBody !== null;
   const hasMedia = mediaId !== null;
   if (!hasBody && !hasMedia) {
     return err(400, "validation_error", "Message must include non-empty body or mediaId.", {

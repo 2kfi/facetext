@@ -1,36 +1,77 @@
 name: CD Screenshots
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/screenshots.yml"
+      - "README.md"
+      - "src/android/**"
+      - "src/server/**"
+      - "src/shared/**"
+      - "src/web/**"
+      - "docs/screenshots/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/screenshots.yml"
+      - "README.md"
+      - "src/android/**"
+      - "src/server/**"
+      - "src/shared/**"
+      - "src/web/**"
+      - "docs/screenshots/**"
   release:
     types: [published]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: facetext-readme-screenshots-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   capture-and-update:
-    # ONLY releases update the photos, not pre-releases
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.prerelease == false)
+    if: github.event_name != 'release' || github.event.release.prerelease == false
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
-      - name: Checkout main
+      - name: Checkout source
         uses: actions/checkout@v4
         with:
-          ref: main
-          token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.event.pull_request.head.sha || 'main' }}
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: "22"
 
-      - name: Install server deps
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # Match the working Android CI setup: avoid installing the removed "tools" SDK package.
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Install Android SDK components
+        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses || true
+
+      - name: Install server dependencies
         working-directory: src/server
         run: npm install
 
-      - name: Install web deps
+      - name: Install web dependencies
         working-directory: src/web
         run: npm ci
 
@@ -41,41 +82,141 @@ jobs:
           VITE_WS_URL: ws://127.0.0.1:3195/ws
         run: npm run build
 
-      - name: Start server + web and capture web screenshot
+      - name: Start server and web preview
         run: |
-          set -e
+          set -euo pipefail
           mkdir -p docs/screenshots
-          DB_PATH=/tmp/facetext-shot.sqlite PORT=3195 node --experimental-strip-types src/server/src/index.ts > /tmp/server.log 2>&1 & echo $! > /tmp/server.pid
-          python3 -m http.server 4173 --bind 127.0.0.1 --directory src/web/dist > /tmp/web.log 2>&1 & echo $! > /tmp/web.pid
-          sleep 3
-          npx -y playwright@1.49.0 install --with-deps chromium
-          cat > /tmp/shot.mjs <<'MJS'
-          import { chromium } from 'playwright';
-          const browser = await chromium.launch();
-          const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-          await page.goto('http://127.0.0.1:4173/', { waitUntil: 'networkidle' });
-          await page.screenshot({ path: 'docs/screenshots/web.png', fullPage: false });
-          await browser.close();
-          MJS
-          # playwright package may not be installed locally in repo; use npx context
-          npm exec --yes --package=playwright@1.49.0 -- node /tmp/shot.mjs
+          DB_PATH=/tmp/facetext-shot.sqlite PORT=3195 node --experimental-strip-types src/server/src/index.ts > /tmp/facetext-server.log 2>&1 &
+          echo $! > /tmp/facetext-server.pid
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory src/web/dist > /tmp/facetext-web.log 2>&1 &
+          echo $! > /tmp/facetext-web.pid
 
-      # Android screenshot capture intentionally omitted (web-only CI capture per project decision).
+          server_ready=false
+          web_ready=false
+          for attempt in $(seq 1 45); do
+            status="$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3195/me || true)"
+            if [ "$status" = "401" ]; then server_ready=true; fi
+            if curl --silent --fail http://127.0.0.1:4173/ >/dev/null; then web_ready=true; fi
+            if [ "$server_ready" = true ] && [ "$web_ready" = true ]; then break; fi
+            sleep 1
+          done
+
+          if [ "$server_ready" != true ] || [ "$web_ready" != true ]; then
+            echo "Local server or web preview did not become ready."
+            cat /tmp/facetext-server.log || true
+            cat /tmp/facetext-web.log || true
+            exit 1
+          fi
+
+      - name: Capture web screenshot
+        run: |
+          set -euo pipefail
+          PLAYWRIGHT_DIR="${RUNNER_TEMP}/facetext-playwright"
+          mkdir -p "$PLAYWRIGHT_DIR"
+          npm install --prefix "$PLAYWRIGHT_DIR" --no-save --no-audit --no-fund playwright@1.49.0
+          "$PLAYWRIGHT_DIR/node_modules/.bin/playwright" install --with-deps chromium
+
+          # Keep the script beside node_modules so ESM resolves Playwright locally.
+          cat > "$PLAYWRIGHT_DIR/capture-web.mjs" <<'MJS'
+          import { chromium } from "playwright";
+
+          const browser = await chromium.launch({ headless: true });
+          try {
+            const page = await browser.newPage({
+              viewport: { width: 1280, height: 720 },
+              deviceScaleFactor: 1,
+            });
+            const pageErrors = [];
+            page.on("pageerror", (error) => pageErrors.push(error.message));
+
+            await page.goto("http://127.0.0.1:4173/", { waitUntil: "domcontentloaded" });
+            await page.getByRole("heading", { name: "Sign in" }).waitFor({ state: "visible", timeout: 30000 });
+            await page.waitForTimeout(500);
+            await page.screenshot({ path: "docs/screenshots/web.png", fullPage: false });
+
+            if (pageErrors.length > 0) {
+              throw new Error(`Web page errors: ${pageErrors.join("; ")}`);
+            }
+          } finally {
+            await browser.close();
+          }
+          MJS
+
+          node "$PLAYWRIGHT_DIR/capture-web.mjs"
+
+      - name: Capture Android screenshot
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: |
+            set -euo pipefail
+            cd src/android
+            ./gradlew :app:assembleDebug --console=plain \
+              -PAPI_BASE_URL=http://10.0.2.2:3195/ \
+              -PWS_BASE_URL=ws://10.0.2.2:3195/ws
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell am force-stop com.facetext.android
+            adb shell am start -n com.facetext.android/.MainActivity
+
+            app_started=false
+            for attempt in $(seq 1 30); do
+              if adb shell pidof com.facetext.android >/dev/null 2>&1; then app_started=true; break; fi
+              sleep 1
+            done
+            if [ "$app_started" != true ]; then
+              echo "FaceText did not start in the Android emulator."
+              adb logcat -d -t 300
+              exit 1
+            fi
+            sleep 3
+            mkdir -p ../../docs/screenshots
+            adb exec-out screencap -p > ../../docs/screenshots/android.png
+            test -s ../../docs/screenshots/android.png
 
       - name: Stop local servers
         if: always()
         run: |
-          kill $(cat /tmp/server.pid) 2>/dev/null || true
-          kill $(cat /tmp/web.pid) 2>/dev/null || true
+          if [ -f /tmp/facetext-server.pid ]; then kill "$(cat /tmp/facetext-server.pid)" 2>/dev/null || true; fi
+          if [ -f /tmp/facetext-web.pid ]; then kill "$(cat /tmp/facetext-web.pid)" 2>/dev/null || true; fi
+
+      - name: Upload screenshot artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: facetext-readme-screenshots-${{ github.run_id }}
+          path: docs/screenshots/*.png
+          if-no-files-found: error
+
+  commit-screenshots:
+    if: github.event_name != 'pull_request'
+    needs: capture-and-update
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download captured screenshots
+        uses: actions/download-artifact@v4
+        with:
+          name: facetext-readme-screenshots-${{ github.run_id }}
+          path: docs/screenshots
 
       - name: Commit updated screenshots
         run: |
-          git config user.name "2kfi"
-          git config user.email "153372974+2kfi@users.noreply.github.com"
-          git add docs/screenshots/web.png README.md
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots/web.png docs/screenshots/android.png
           if git diff --staged --quiet; then
-            echo "No screenshot changes"
+            echo "Screenshots are already up to date."
             exit 0
           fi
-          git commit -m "CD: update UI screenshots for ${GITHUB_REF_NAME:-manual} [skip ci]"
+          git commit -m "CD: refresh README screenshots for ${GITHUB_REF_NAME:-manual} [skip ci]"
           git push origin HEAD:main

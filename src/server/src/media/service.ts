@@ -47,8 +47,8 @@ export function toMediaDTO(row: MediaAssetRow): MediaDTO {
   };
 }
 
-export function makeStorageKey(mediaId: string): string {
-  return `m/${mediaId}/${randomBytes(16).toString("hex")}`;
+export function makeStorageKey(): string {
+  return `m/${randomBytes(16).toString("hex")}/${randomBytes(16).toString("hex")}`;
 }
 
 function hasRealStorageKey(media: MediaAssetRow): boolean {
@@ -109,17 +109,14 @@ export async function createMediaIntent(
     if (!member) return err(403, "forbidden", "You are not a member of this conversation.");
   }
 
+  const storageKey = makeStorageKey();
   const row = await createMediaAsset(db, {
     owner_id: userId,
     kind,
     mime_type: mimeType,
     size_bytes: sizeBytes,
-    storage_key: "__pending__", // placeholder, replaced immediately below
+    storage_key: storageKey,
   });
-  const storageKey = makeStorageKey(row.id);
-  // Update storage key (small direct update; no repo helper needed).
-  await db.run(`UPDATE media_assets SET storage_key = ?, updated_at = ? WHERE id = ?`, [storageKey, row.updated_at, row.id]);
-  const stored = { ...row, storage_key: storageKey };
 
   let upload: { url: string; method: "PUT"; headers?: Record<string, string>; expiresAt: string };
   if (storage.kind === "local") {
@@ -136,7 +133,7 @@ export async function createMediaIntent(
     upload = { url: presigned.url, method: "PUT", ...(presigned.headers ? { headers: presigned.headers } : {}), expiresAt: presigned.expiresAt };
   }
 
-  return { ok: true, value: { media: toMediaDTO(stored), upload } };
+  return { ok: true, value: { media: toMediaDTO(row), upload } };
 }
 
 async function canAccessMedia(db: Db, media: MediaAssetRow, userId: string): Promise<boolean> {
@@ -218,8 +215,6 @@ export async function downloadMedia(
   authHeader: string | undefined,
   mediaId: string,
 ): Promise<SvcResult<DownloadResult>> {
-  const auth = await authenticateBearer(db, authHeader);
-  if (!auth.ok) return auth;
   if (!isUuid(mediaId)) return err(400, "validation_error", "Invalid media id.", { mediaId: ["Must be a UUID."] });
 
   const media = await findMediaAssetById(db, mediaId);
@@ -227,8 +222,15 @@ export async function downloadMedia(
   if (media.status !== "ready") return err(404, "not_found", "Media not found.");
   if (!hasRealStorageKey(media)) return err(404, "not_found", "Media not found.");
 
-  const allowed = await canAccessMedia(db, media, auth.value.user.id);
-  if (!allowed) return err(403, "forbidden", "You do not have access to this media.");
+  const auth = await authenticateBearer(db, authHeader);
+  if (auth.ok) {
+    const allowed = await canAccessMedia(db, media, auth.value.user.id);
+    if (!allowed) return err(403, "forbidden", "You do not have access to this media.");
+  } else {
+    // Avatars must be renderable via <img src>; allow public read only for media referenced as a user avatar.
+    const avatarRef = await db.query<{ id: string }>(`SELECT id FROM users WHERE avatar_media_id = ? LIMIT 1`, [media.id]);
+    if (avatarRef.length === 0) return auth;
+  }
 
   if (storage.kind === "local") {
     const head = await storage.head(media.storage_key);
@@ -277,11 +279,16 @@ export async function runMediaSweep(db: Db, storage: StorageAdapter, olderThanHo
   const rows = await listPendingMediaOlderThan(db, cutoff);
   let deleted = 0;
   for (const row of rows) {
+    // Claim before touching storage so a row that became ready is never deleted.
+    const claimed = await db.run(
+      `UPDATE media_assets SET status = 'deleted', updated_at = ? WHERE id = ? AND status = 'pending'`,
+      [new Date().toISOString(), row.id],
+    );
+    if (claimed.changes === 0) continue;
     await safeDeleteObject(storage, row.storage_key);
-    const ok = await markMediaAssetStatus(db, row.id, "deleted");
-    // Also remove row to avoid unbounded growth; status deleted is enough but row delete is cleaner for sweep.
+    // Remove row to avoid unbounded growth; status deleted is enough but row delete is cleaner for sweep.
     await db.run(`DELETE FROM media_assets WHERE id = ? AND status = 'deleted'`, [row.id]);
-    if (ok) deleted += 1;
+    deleted += 1;
   }
   return { scanned: rows.length, deleted };
 }
