@@ -271,8 +271,23 @@ export async function addConversationMember(
   if (existing) return { ok: true, value: { member: toMemberDTO(existing) } };
 
   try {
-    const row = await conversationsRepo.addMember(db, conversationId, parsed.value.userId);
-    return { ok: true, value: { member: toMemberDTO(row) } };
+    const added = await db.transaction(async (tx) => {
+      const dup = await conversationsRepo.findMember(tx, conversationId, parsed.value.userId);
+      if (dup) return { ok: true as const, row: dup, full: false as const };
+      const count = await tx.queryOne<{ n: number | string }>(
+        `SELECT COUNT(*) AS n FROM conversation_members WHERE conversation_id = ?`,
+        [conversationId],
+      );
+      if (Number(count?.n ?? 0) >= 50) return { ok: false as const, full: true as const };
+      const row = await conversationsRepo.addMember(tx, conversationId, parsed.value.userId);
+      return { ok: true as const, row, full: false as const };
+    });
+    if (!added.ok) {
+      return err(400, "validation_error", "Too many participants.", {
+        participantUserIds: ["Too many participants."],
+      });
+    }
+    return { ok: true, value: { member: toMemberDTO(added.row) } };
   } catch (e) {
     if (isUniqueViolation(e)) {
       const raced = await conversationsRepo.findMember(db, conversationId, parsed.value.userId);
