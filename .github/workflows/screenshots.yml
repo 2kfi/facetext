@@ -203,7 +203,7 @@ jobs:
           ref: main
 
       - name: Download captured screenshots
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: facetext-readme-screenshots-${{ github.run_id }}
           path: docs/screenshots
