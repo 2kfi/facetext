@@ -116,7 +116,14 @@ export function validateCreateConversation(input: unknown): SvcResult<CreateConv
 }
 
 async function findExistingDm(db: Db, userA: string, userB: string): Promise<ConversationRow | null> {
-  // shortcut: small scan via join; acceptable for DM creation path. Add a dedicated repo/index if this grows.
+  const [low, high] = [userA, userB].sort();
+  const pair = await db.queryOne<{ conversation_id: string }>(
+    `SELECT conversation_id FROM dm_pairs WHERE user_low = ? AND user_high = ?`,
+    [low, high],
+  );
+  if (pair) return conversationsRepo.findConversationById(db, pair.conversation_id);
+
+  // Legacy fallback (pre-dm_pairs rows).
   const rows = await db.query<ConversationRow>(
     `SELECT c.* FROM conversations c
      JOIN conversation_members m1 ON m1.conversation_id = c.id AND m1.user_id = ?
@@ -126,6 +133,17 @@ async function findExistingDm(db: Db, userA: string, userB: string): Promise<Con
     [userA, userB],
   );
   return rows[0] ?? null;
+}
+
+async function ensureDmMembers(db: Db, conversationId: string, userIds: string[]): Promise<void> {
+  for (const uid of userIds) {
+    if (await conversationsRepo.findMember(db, conversationId, uid)) continue;
+    try {
+      await conversationsRepo.addMember(db, conversationId, uid);
+    } catch (e) {
+      if (!isUniqueViolation(e)) throw e;
+    }
+  }
 }
 
 export async function createConversation(
@@ -149,6 +167,7 @@ export async function createConversation(
     if (!other) return err(404, "not_found", "User not found.");
     const existing = await findExistingDm(db, auth.value.userId, req.participantUserId);
     if (existing) {
+      await ensureDmMembers(db, existing.id, [auth.value.userId, req.participantUserId]);
       return { ok: true, value: { conversation: await toConversationDTO(db, existing) } };
     }
     try {
@@ -161,7 +180,10 @@ export async function createConversation(
     } catch (e) {
       if (isUniqueViolation(e)) {
         const raced = await findExistingDm(db, auth.value.userId, req.participantUserId);
-        if (raced) return { ok: true, value: { conversation: await toConversationDTO(db, raced) } };
+        if (raced) {
+          await ensureDmMembers(db, raced.id, [auth.value.userId, req.participantUserId]);
+          return { ok: true, value: { conversation: await toConversationDTO(db, raced) } };
+        }
       }
       throw e;
     }
