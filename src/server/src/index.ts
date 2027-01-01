@@ -62,6 +62,7 @@ async function main(): Promise<void> {
 
   const corsOrigin = (process.env.CORS_ORIGIN ?? "").trim();
 
+  let ws: ReturnType<typeof attachWebSocketGateway>;
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -110,7 +111,11 @@ async function main(): Promise<void> {
         });
       }
       const msgReact = /^\/messages\/([^/]+)\/reactions$/.exec(p);
-      if (msgReact) return await handleMessageReactions(req, res, db, decodeURIComponent(msgReact[1]!));
+      if (msgReact) return await handleMessageReactions(req, res, db, decodeURIComponent(msgReact[1]!), {
+        onReactionUpdated: async (ev) => {
+          await ws.broadcastToConversation(ev.conversationId, { type: "reaction:updated", ...ev });
+        },
+      });
       const msgMatch = /^\/conversations\/([^/]+)\/messages$/.exec(p);
       if (msgMatch) return await handleConversationMessages(req, res, db, msgMatch[1]!);
       const convReact = /^\/conversations\/([^/]+)\/reactions$/.exec(p);
@@ -131,7 +136,7 @@ async function main(): Promise<void> {
     }
   });
 
-  const ws = attachWebSocketGateway(server, db);
+  ws = attachWebSocketGateway(server, db);
 
   server.listen(PORT, () => {
     // eslint-disable-next-line no-console

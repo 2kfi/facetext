@@ -1248,6 +1248,24 @@ export function ThreadScreen({
         return;
       }
 
+      // Durable reaction update (broadcast to conversation members).
+      if (event.type === "reaction:updated") {
+        if (event.conversationId !== conversation.id) return;
+        setReactionsByMessageId((prev) => {
+          const list = (prev[event.messageId] ?? []).filter((r) => r.userId !== event.userId);
+          if (event.emoji !== null) {
+            list.push({
+              messageId: event.messageId,
+              userId: event.userId,
+              emoji: event.emoji,
+              createdAt: event.createdAt,
+            });
+          }
+          return { ...prev, [event.messageId]: list };
+        });
+        return;
+      }
+
       // Live invite for this conversation.
       if (event.type === "live:invite") {
         if (event.conversationId !== conversation.id) return;

@@ -28,6 +28,7 @@ import com.facetext.android.data.model.MessageCreatedEvent
 import com.facetext.android.data.model.PresenceState
 import com.facetext.android.data.model.PresenceUpdateEvent
 import com.facetext.android.data.model.ReactionLiveEvent
+import com.facetext.android.data.model.ReactionUpdatedEvent
 import com.facetext.android.data.model.SignalAnswerEvent
 import com.facetext.android.data.model.SignalIceEvent
 import com.facetext.android.data.model.SignalOfferEvent
@@ -671,6 +672,25 @@ class ThreadViewModel(
                     val sid = _state.value.live.sessionId ?: return
                     if (ev.sessionId != sid) return
                     appendLocalReaction(ev.senderId, ev.reaction)
+                }
+                WsEventTypes.REACTION_UPDATED -> {
+                    val ev = decodeWsEvent<ReactionUpdatedEvent>(json, raw)
+                    if (ev.conversationId != meta.conversationId) return
+                    _state.update { s ->
+                        val next = s.reactionsByMessage.toMutableMap()
+                        val list = next[ev.messageId].orEmpty().filterNot { it.userId == ev.userId }
+                        if (ev.emoji == null) {
+                            if (list.isEmpty()) next.remove(ev.messageId) else next[ev.messageId] = list
+                        } else {
+                            next[ev.messageId] = list + ReactionDTO(
+                                messageId = ev.messageId,
+                                userId = ev.userId,
+                                emoji = ev.emoji,
+                                createdAt = ev.createdAt,
+                            )
+                        }
+                        s.copy(reactionsByMessage = next)
+                    }
                 }
                 WsEventTypes.MESSAGE_CREATED -> {
                     val ev = decodeWsEvent<MessageCreatedEvent>(json, raw)
