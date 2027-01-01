@@ -16,7 +16,7 @@ FaceText is a DM app (Web + Android + Node server) that feels like Instagram DMs
 |---|---|
 | ![FaceText web UI](docs/screenshots/web.png) | ![FaceText Android](docs/screenshots/android.png) |
 
-> Screenshots are updated by CD on **non-prerelease** GitHub Releases (tags can be anything). Pre-releases do not update screenshots.
+> GitHub Actions refreshes both screenshots after relevant pushes to `main` and published non-prerelease releases. You can also run **CD Screenshots** manually from the Actions tab. Pre-releases are ignored.
 
 ## What’s in v1
 
