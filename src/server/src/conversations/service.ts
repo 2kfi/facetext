@@ -368,9 +368,9 @@ function parsePatchMemberBody(
     }
   }
   if ("lastReadAt" in b) {
-    if (!(b.lastReadAt === null || (typeof b.lastReadAt === "string" && isIso(b.lastReadAt)))) {
+    if (!(b.lastReadAt === null || (typeof b.lastReadAt === "string" && isAcceptableLastReadAt(b.lastReadAt)))) {
       return err(400, "validation_error", "lastReadAt must be an ISO datetime or null.", {
-        lastReadAt: ["Must be an ISO-8601 UTC datetime or null."],
+        lastReadAt: ["Must be an ISO-8601 UTC datetime (not far in the future) or null."],
       });
     }
     out.last_read_at = b.lastReadAt as string | null;
@@ -381,8 +381,17 @@ function parsePatchMemberBody(
   return { ok: true, value: out };
 }
 
+const MAX_LAST_READ_SKEW_MS = 5 * 60 * 1000;
+
 function isIso(v: string): boolean {
   return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(v);
+}
+
+function isAcceptableLastReadAt(v: string): boolean {
+  if (!isIso(v)) return false;
+  const t = Date.parse(v);
+  if (Number.isNaN(t)) return false;
+  return t <= Date.now() + MAX_LAST_READ_SKEW_MS;
 }
 
 export async function markConversationRead(
@@ -403,9 +412,9 @@ export async function markConversationRead(
   if (body && typeof body === "object" && !Array.isArray(body)) {
     const b = body as Record<string, unknown>;
     if ("lastReadAt" in b) {
-      if (!(typeof b.lastReadAt === "string" && isIso(b.lastReadAt))) {
+      if (!(typeof b.lastReadAt === "string" && isAcceptableLastReadAt(b.lastReadAt))) {
         return err(400, "validation_error", "lastReadAt must be an ISO datetime.", {
-          lastReadAt: ["Must be an ISO-8601 UTC datetime."],
+          lastReadAt: ["Must be an ISO-8601 UTC datetime (not far in the future)."],
         });
       }
       at = b.lastReadAt;
