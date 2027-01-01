@@ -60,10 +60,25 @@ async function main(): Promise<void> {
     : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web/dist");
   const webUi = createStaticHandler(webDistDir);
 
+  const corsOrigin = (process.env.CORS_ORIGIN ?? "").trim();
+
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
       const p = url.pathname;
+      const origin = req.headers.origin;
+      if (corsOrigin && typeof origin === "string" && origin === corsOrigin) {
+        res.setHeader("access-control-allow-origin", origin);
+        res.setHeader("access-control-allow-credentials", "true");
+        res.setHeader("access-control-allow-methods", "GET,POST,PATCH,DELETE,PUT,OPTIONS");
+        res.setHeader("access-control-allow-headers", "content-type, authorization");
+        res.setHeader("vary", "Origin");
+        if (req.method === "OPTIONS" && isApiRoute(p)) {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+      }
       if (p === "/auth/signup") return await handleAuthSignup(req, res, db);
       if (p === "/auth/login") return await handleAuthLogin(req, res, db);
       if (p === "/auth/logout") return await handleAuthLogout(req, res, db);
