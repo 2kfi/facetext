@@ -184,7 +184,7 @@ jobs:
           if [ -f /tmp/facetext-web.pid ]; then kill "$(cat /tmp/facetext-web.pid)" 2>/dev/null || true; fi
 
       - name: Upload screenshot artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: facetext-readme-screenshots-${{ github.run_id }}
           path: docs/screenshots/*.png
