@@ -120,6 +120,8 @@ class ThreadViewModel(
     private var wsEverConnected = false
     private var wsNeedsResync = false
     private var wsClosed = false
+    private var wsScreenWanted = false
+    private var wsConnectGeneration = 0L
 
     init {
         transport.setIceCandidateHandler { candidate, sdpMid, sdpMLineIndex ->
@@ -140,7 +142,6 @@ class ThreadViewModel(
         }
         refresh()
         markRead()
-        connectWs()
     }
 
     fun refresh() {
@@ -508,24 +509,47 @@ class ThreadViewModel(
         appendLocalReaction(myUserId, reaction)
     }
 
-    private fun connectWs() {
+    fun onScreenVisible() {
+        if (wsClosed || wsScreenWanted) return
+        wsScreenWanted = true
+        // Disconnected while hidden misses events; resync on (re)connect.
+        if (wsEverConnected) wsNeedsResync = true
+        connectWs()
+    }
+
+    fun onScreenHidden() {
         if (wsClosed) return
+        wsScreenWanted = false
+        wsReconnectJob?.cancel()
+        wsReconnectJob = null
+        // Invalidate in-flight callbacks from the socket we are about to close.
+        wsConnectGeneration++
+        // Missed events while hidden; resync on next visible connect.
+        if (wsEverConnected) wsNeedsResync = true
+        wsClient.close()
+    }
+
+    private fun connectWs() {
+        if (wsClosed || !wsScreenWanted) return
+        wsReconnectJob?.cancel()
+        wsReconnectJob = null
+        val connId = ++wsConnectGeneration
         wsClient.connect(object : WsClient.Listener {
             override fun onOpen() {
-                viewModelScope.launch { onWsOpen() }
+                viewModelScope.launch { if (connId == wsConnectGeneration) onWsOpen() }
             }
 
             override fun onMessage(text: String) {
                 // Confine mutable WS state to main dispatcher.
-                viewModelScope.launch { handleWsMessage(text) }
+                viewModelScope.launch { if (connId == wsConnectGeneration) handleWsMessage(text) }
             }
 
             override fun onClosed() {
-                viewModelScope.launch { onWsClosed() }
+                viewModelScope.launch { if (connId == wsConnectGeneration) onWsClosed() }
             }
 
             override fun onFailure(t: Throwable) {
-                viewModelScope.launch { onWsFailure() }
+                viewModelScope.launch { if (connId == wsConnectGeneration) onWsFailure() }
             }
         })
     }
@@ -547,24 +571,26 @@ class ThreadViewModel(
     private fun onWsClosed() {
         if (wsClosed) return
         wsNeedsResync = true
-        scheduleWsReconnect()
+        if (wsScreenWanted) scheduleWsReconnect()
     }
 
     private fun onWsFailure() {
         if (wsClosed) return
         wsNeedsResync = true
-        scheduleWsReconnect()
-        // Keep UI usable; refresh once as a best-effort resync signal.
-        if (wsEverConnected) refresh()
+        if (wsScreenWanted) {
+            scheduleWsReconnect()
+            // Keep UI usable; refresh once as a best-effort resync signal.
+            if (wsEverConnected) refresh()
+        }
     }
 
     private fun scheduleWsReconnect() {
-        if (wsClosed || wsReconnectJob?.isActive == true) return
+        if (wsClosed || !wsScreenWanted || wsReconnectJob?.isActive == true) return
         val delayMs = (1000L * (1L shl wsReconnectAttempt.coerceAtMost(4))).coerceAtMost(16_000L)
         wsReconnectAttempt++
         wsReconnectJob = viewModelScope.launch {
             delay(delayMs)
-            if (!wsClosed) connectWs()
+            if (!wsClosed && wsScreenWanted) connectWs()
         }
     }
 
