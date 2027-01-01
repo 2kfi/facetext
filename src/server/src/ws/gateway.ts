@@ -41,6 +41,8 @@ export interface WsGatewayHandle {
   onlineUserCount(): number;
   /** For tests/diagnostics: whether a user is online. */
   isUserOnline(userId: string): boolean;
+  /** Broadcast a JSON event to all connected members of a conversation. */
+  broadcastToConversation(conversationId: string, event: JsonObject, excludeUserId?: string): Promise<void>;
   /** In-memory live session registry (authoritative). */
   readonly sessions: LiveSessionRegistry;
   close(): Promise<void>;
@@ -579,6 +581,17 @@ export function attachWebSocketGateway(
     }
   }
 
+  async function broadcastToConversation(conversationId: string, event: JsonObject, excludeUserId?: string): Promise<void> {
+    const members = await listMembers(db, conversationId);
+    const payload = encodeText(JSON.stringify(event));
+    for (const m of members) {
+      if (excludeUserId && m.user_id === excludeUserId) continue;
+      const set = connsByUser.get(m.user_id);
+      if (!set) continue;
+      for (const c of set) safeSendRaw(c, payload);
+    }
+  }
+
   function broadcastToSession(sessionId: string, event: JsonObject, excludeUserId?: string): void {
     const session = sessions.get(sessionId);
     if (!session) return;
@@ -695,6 +708,7 @@ export function attachWebSocketGateway(
     connectionCount() { return allConns.size; },
     onlineUserCount() { return connsByUser.size; },
     isUserOnline(userId: string) { return connsByUser.has(userId); },
+    broadcastToConversation,
     sessions,
     async close() {
       if (closed) return;

@@ -215,8 +215,6 @@ export async function downloadMedia(
   authHeader: string | undefined,
   mediaId: string,
 ): Promise<SvcResult<DownloadResult>> {
-  const auth = await authenticateBearer(db, authHeader);
-  if (!auth.ok) return auth;
   if (!isUuid(mediaId)) return err(400, "validation_error", "Invalid media id.", { mediaId: ["Must be a UUID."] });
 
   const media = await findMediaAssetById(db, mediaId);
@@ -224,8 +222,15 @@ export async function downloadMedia(
   if (media.status !== "ready") return err(404, "not_found", "Media not found.");
   if (!hasRealStorageKey(media)) return err(404, "not_found", "Media not found.");
 
-  const allowed = await canAccessMedia(db, media, auth.value.user.id);
-  if (!allowed) return err(403, "forbidden", "You do not have access to this media.");
+  const auth = await authenticateBearer(db, authHeader);
+  if (auth.ok) {
+    const allowed = await canAccessMedia(db, media, auth.value.user.id);
+    if (!allowed) return err(403, "forbidden", "You do not have access to this media.");
+  } else {
+    // Avatars must be renderable via <img src>; allow public read only for media referenced as a user avatar.
+    const avatarRef = await db.query<{ id: string }>(`SELECT id FROM users WHERE avatar_media_id = ? LIMIT 1`, [media.id]);
+    if (avatarRef.length === 0) return auth;
+  }
 
   if (storage.kind === "local") {
     const head = await storage.head(media.storage_key);
