@@ -67,7 +67,7 @@ dependencies {
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.retrofit2:converter-kotlinx-serialization:2.11.0")
 
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.security:security-crypto:1.1.0")
     // Video-only live transport (no audio track/source/capture). Needed for real WebRTC media.
     implementation("io.github.webrtc-sdk:android:137.7151.04")
 
