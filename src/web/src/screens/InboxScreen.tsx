@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ConversationDTO, MemberDTO, NoteDTO, UserDTO } from "../../../shared/api";
 import {
   ApiClientError,
@@ -384,7 +384,7 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
     }
   }
 
-  function handleConversationRead(conversationId: string, lastReadAt: string) {
+  const handleConversationRead = useCallback((conversationId: string, lastReadAt: string) => {
     setRows((prev) =>
       prev.map((r) =>
         r.conversation.id === conversationId && r.myMember
@@ -392,7 +392,7 @@ export function InboxScreen({ user, onSignOut, theme, onThemeChange }: Props) {
           : r,
       ),
     );
-  }
+  }, []);
 
   function rowLabel(row: Row): string {
     return labelFor(row, row.otherUserId ? profiles[row.otherUserId] : undefined);
