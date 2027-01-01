@@ -84,20 +84,17 @@ export class LiveSessionRegistry {
       if (existing.hostUserId !== input.fromUserId && !existing.participants.has(input.fromUserId)) {
         return { ok: false, reason: "not_participant" };
       }
+      const added: string[] = [];
       for (const id of input.toUserIds) {
-        if (existing.participants.has(id)) continue;
-        if (existing.participants.size + existing.invited.size >= LIVE_SESSION_MAX_PARTICIPANTS) {
-          // Allow if already invited; cap total potential/active participants.
-        }
+        if (existing.participants.has(id) || existing.invited.has(id)) continue;
         existing.invited.add(id);
+        added.push(id);
       }
       // Enforce cap on participants+invited unique count excluding host duplicates.
       const potential = new Set([...existing.participants, ...existing.invited]);
       if (potential.size > LIVE_SESSION_MAX_PARTICIPANTS) {
-        // rollback added invites
-        for (const id of input.toUserIds) {
-          if (!existing.participants.has(id)) existing.invited.delete(id);
-        }
+        // rollback only invites added by this call
+        for (const id of added) existing.invited.delete(id);
         return { ok: false, reason: "cap_exceeded" };
       }
       existing.updatedAt = now;
@@ -390,7 +387,10 @@ export class LiveSessionRegistry {
       this.staleTimers.delete(sessionId);
       const s = this.sessions.get(sessionId);
       if (!s || s.state === "ended") return;
-      if (Date.now() - s.updatedAt >= STALE_SESSION_MS) this.endSession(sessionId, "timeout");
+      if (Date.now() - s.updatedAt >= STALE_SESSION_MS) {
+        const snap = this.endSession(sessionId, "timeout");
+        if (snap) this.onSessionEnded?.(snap, "timeout");
+      }
     }, STALE_SESSION_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     this.staleTimers.set(sessionId, timer);
