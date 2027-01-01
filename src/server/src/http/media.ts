@@ -130,6 +130,7 @@ async function handleLocalUpload(req: IncomingMessage, res: ServerResponse, deps
   if (!media) return sendError(res, 404, { code: "not_found", message: "Media not found." });
   if (media.owner_id !== auth.value.user.id) return sendError(res, 403, { code: "forbidden", message: "You do not own this media." });
   if (media.status !== "pending") return sendError(res, 409, { code: "invalid_state", message: "Media is not pending." });
+  if (!media.storage_key.startsWith("m/") || media.storage_key.includes("..")) return sendError(res, 409, { code: "invalid_state", message: "Media upload was not initialized." });
 
   const cap = (MAX_MEDIA_BYTES as Record<string, number>)[media.kind] ?? 0;
   const max = Math.min(media.size_bytes, cap);
