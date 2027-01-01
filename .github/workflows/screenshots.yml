@@ -57,7 +57,7 @@ jobs:
 
       # Match the working Android CI setup: avoid installing the removed "tools" SDK package.
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: ''
 
