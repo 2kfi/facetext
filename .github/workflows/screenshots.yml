@@ -39,13 +39,13 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || 'main' }}
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -57,7 +57,7 @@ jobs:
 
       # Match the working Android CI setup: avoid installing the removed "tools" SDK package.
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: ''
 
@@ -168,7 +168,7 @@ jobs:
           if [ -f /tmp/facetext-web.pid ]; then kill "$(cat /tmp/facetext-web.pid)" 2>/dev/null || true; fi
 
       - name: Upload screenshot artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: facetext-readme-screenshots-${{ github.run_id }}
           path: docs/screenshots/*.png
@@ -182,12 +182,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
 
       - name: Download captured screenshots
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: facetext-readme-screenshots-${{ github.run_id }}
           path: docs/screenshots
